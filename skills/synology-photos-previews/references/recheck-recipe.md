@@ -115,6 +115,15 @@ nodeRepl.write(JSON.stringify(await globalThis.__rcStep(300)));
 
 ## Cell 3：修实测缺失的那几条（尾部/窗外配方）
 
+**整批修复走 `H.repairPass`，这节的配方只用于「就那一两支目录、窗口外那几条」的手动补修。** 理由与实测代价（一格 433s 只提交 124 张、DOM 深度扫把排队中的目录判成 `p2.done=2`）见 SKILL 的「修复轮」一条与 runbooks 的 `gp-no-cand` 一节；判定权在逐项 HEAD，不在 DOM。
+
+```js
+// 清单 = Cell 2 产物里 smBad/xlBad 非空的目录（big-first 排好，落独立 JSON 便于 kernel 回收后读回）
+let rep = await H.repairPass({ ids: globalThis.__repairOrder, deadline: Date.now() + 520000,
+  pumpMs: 150000, headReserve: 45000, tag: 'repair-<年>' });
+nodeRepl.write(JSON.stringify(rep));        // {seen,green,empty,dirty,sent,resolved,left,paused,errs,samp,ms}
+```
+
 `smBad` 里的条目往往就在渲染窗口外，页面看着 `bad=0`。把排序切降序，尾巴变成窗口头部：
 
 ```js

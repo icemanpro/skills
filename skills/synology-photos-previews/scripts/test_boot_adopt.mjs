@@ -109,5 +109,21 @@ await test('活动标签 URL 读不出来：不复用，新建（不猜）', asy
   assert.equal(globalThis.__tab, s.newTab);
 });
 
+await test('ready()：boot 复用活动标签（adopted）也算接管成功，不能只认 claimed/created', async () => {
+  // 现场（2026-11-13 装载 v7）：kernel 回收后 openTabs 为空、活动标签就是 Photos ⇒ boot 返回
+  // {adopted: url}，__tab 已绑好、能正常跑格；而 H.ready 的 ok 只认 claimed||created，于是回报
+  // ready.ok=false。照着手册「装载后 await H.ready() 接管已登录的 Photos 标签页」判成败的人
+  // 会以为接管失败，去排查一个并不存在的故障。
+  const s = setup({ userTabs: [] });
+  const load = H.load, tab = globalThis.__tab;
+  H.load = async () => ({ loaded: true });
+  try {
+    const r = await H.ready();
+    assert.equal(r.boot.adopted, PHOTOS_URL, '没走复用分支：' + JSON.stringify(r.boot));
+    assert.equal(globalThis.__tab, s.selTab, '活动标签没绑上 __tab');
+    assert.equal(r.ok, true, 'adopted 就是接管成功：ready.ok 不能是 false（' + JSON.stringify(r) + '）');
+  } finally { H.load = load; globalThis.__tab = tab; }
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

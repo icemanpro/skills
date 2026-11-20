@@ -16,7 +16,7 @@ async function test(name, fn) {
 }
 
 const KEYS = ['G', 'PW', 'grid', 'sleep', 'snap', 'parse', 'goto', 'dialogTexts', 'menuInfo', 'clickGen',
-  'genToolbar', 'brokenCount', 'selSpan3', 'genPreview2', 'clearSel', 'sizeSmall', 'pageDown', 'dialogGate'];
+  'genToolbar', 'brokenCount', 'selSpan3', 'selBrokenIds', 'genPreview2', 'clearSel', 'sizeSmall', 'sizeMedium', 'pageDown', 'dialogGate'];
 const ORIG = {};
 KEYS.forEach((k) => { ORIG[k] = H[k]; });
 function restore() { Object.assign(H, ORIG); }
@@ -222,10 +222,11 @@ function pumpScene(gateOk) {
   H.snap = async () => 'snap';
   H.parse = () => dirty(5);
   H.sizeSmall = async () => {};
+  H.sizeMedium = async () => {};
   H.pageDown = async () => {};
   H.clearSel = async () => { log.push('clearSel'); };
   H.dialogGate = async () => (gateOk ? { ok: true, kind: 'none', texts: [] } : { ok: false, kind: 'danger', texts: [DANGER] });
-  H.selSpan3 = async () => { log.push('selSpan3'); return 5; };
+  H.selBrokenIds = async (ids) => { log.push('selBrokenIds'); return { clicked: ids, n: ids.length }; };
   H.genPreview2 = async () => { log.push('genPreview2'); return { ok: true, via: 'toolbar', dialog: false }; };
   return { log };
 }
@@ -239,7 +240,7 @@ await test('pumpX2：页面有危险弹窗时一张都不点，且不标 done', 
     assert.equal(r.done, false, '被弹窗拦住却标了 done');
     assert.equal(r.clean, false);
     assert.equal(r.dialog, 'danger');
-    assert.equal(s.log.indexOf('selSpan3'), -1, '还是去点选了：' + JSON.stringify(s.log));
+    assert.equal(s.log.indexOf('selBrokenIds'), -1, '还是去点选了：' + JSON.stringify(s.log));
     assert.equal(s.log.indexOf('genPreview2'), -1);
   } finally { restore(); }
 });
@@ -250,8 +251,76 @@ await test('pumpX2：没有弹窗时正常提交（护栏不放行就等于没�
     const r = await H.pumpX2('9001', 120000);
     assert.equal(r.blocked, null, JSON.stringify(r));
     assert.ok(r.sent > 0, '没提交：' + JSON.stringify(s.log));
-    assert.ok(s.log.indexOf('selSpan3') >= 0 && s.log.indexOf('genPreview2') >= 0);
+    assert.ok(s.log.indexOf('selBrokenIds') >= 0 && s.log.indexOf('genPreview2') >= 0);
   } finally { restore(); }
+});
+
+/* ---------- 6. dialogTexts 的页内可见性判据（假 DOM，2026-11-13 实测形状） ---------- */
+// 现场证据：开着的配额弹窗 = content(static,520x160) → overlay(fixed,1920x897) →
+//   门户外壳 `ReactModalPortal synofoto-modal-with-mask`(static, **宽 0**, overflow visible)。
+// 旧 ancHidden 把「类名含 mask 且 rect 小」一律当隐藏掩码 ⇒ 开着的配额弹窗被滤掉，
+// visibleDialog 报 none、dismissDialog 不关、dialogGate 放行（整批提交撞配额却没人知道）。
+// 对照形状：关着没卸载的用户菜单 = content(absolute,120x176 仍有尺寸) → overlay(static, **0x0**)。
+// 它的 0x0 overlay 才是真能藏住内容的节点，必须继续被滤掉（否则「关于注销」会被报成 danger 拦停一切）。
+
+function portalScene(opts = {}) {
+  const style = (o) => Object.assign({ display: 'block', visibility: 'visible', opacity: '1', position: 'static', overflow: 'visible' }, o);
+  const node = (cls, text, rect, cs, parent) => ({
+    className: cls, textContent: text, _cs: style(cs),
+    getBoundingClientRect: () => rect, parentElement: parent || null
+  });
+  const body = node('synofoto-theme', '', { width: 1920, height: 953 }, {});
+  const qPortal = node('ReactModalPortal synofoto-modal-with-mask', '', { width: 0, height: 953 }, {}, body);
+  const qOverlay = node('ReactModal__Overlay ReactModal__Overlay--after-open synofoto-menu-overlay', '',
+    opts.quotaClosed ? { width: 0, height: 0 } : { width: 1920, height: 897 },
+    opts.quotaClosed ? { display: 'none' } : { display: 'flex', position: 'fixed' }, qPortal);
+  const qContent = node('ReactModal__Content ReactModal__Content--after-open synofoto-modal synofoto-message-dialog',
+    '在共享空间中选择较少的项目 ' + QUOTA + '。请选择较少的项目并重试。 确定',
+    { width: 520, height: 160 }, { display: 'flex' }, qOverlay);
+  const mPortal = node('ReactModalPortal', '', { width: 0, height: 953 }, {}, body);
+  const mOverlay = node('ReactModal__Overlay ReactModal__Overlay--after-open', '', { width: 0, height: 0 }, {}, mPortal);
+  const mContent = node('ReactModal__Content ReactModal__Content--after-open synofoto-modal synofoto-menu-modal',
+    '个人信息设置说明关于注销', { width: 120, height: 176 }, { display: 'flex', position: 'absolute' }, mOverlay);
+  const nodes = [qContent, mContent];
+  globalThis.window = { getComputedStyle: (el) => el._cs };
+  globalThis.document = { querySelectorAll: () => nodes };
+  H.G = (fn) => fn();
+  H.PW = () => ({ locator: () => ({ evaluate: async (f) => f() }) });
+  return { cleanup() { delete globalThis.window; delete globalThis.document; restore(); } };
+}
+
+await test('dialogTexts：开着的配额弹窗不能被零宽门户外壳滤掉（synofoto-modal-with-mask）', async () => {
+  const s = portalScene();
+  try {
+    const ts = await H.dialogTexts();
+    assert.ok(ts.some((t) => t.indexOf('最多可以新增') >= 0), '开着的配额弹窗被漏判：' + JSON.stringify(ts));
+  } finally { s.cleanup(); }
+});
+
+await test('visibleDialog：零宽门户 + fixed 全屏 overlay 的配额弹窗报 quota（端到端，不 stub）', async () => {
+  const s = portalScene();
+  try {
+    const d = await H.visibleDialog();
+    assert.equal(d.kind, 'quota', 'kind=' + d.kind + ' texts=' + JSON.stringify(d.texts));
+  } finally { s.cleanup(); }
+});
+
+await test('dialogTexts：关着没卸载的用户菜单（0x0 static overlay）仍要滤掉，不许报 danger', async () => {
+  const s = portalScene();
+  try {
+    const ts = await H.dialogTexts();
+    assert.ok(!ts.some((t) => t.indexOf('注销') >= 0), '关闭的菜单被当成可见弹窗：' + JSON.stringify(ts));
+    assert.equal((await H.visibleDialog()).kind, 'quota');
+  } finally { s.cleanup(); }
+});
+
+await test('dialogTexts：overlay display:none 的残留配额门户不报（关掉就是关掉）', async () => {
+  const s = portalScene({ quotaClosed: true });
+  try {
+    const ts = await H.dialogTexts();
+    assert.deepEqual(ts, [], '残留门户被报成可见弹窗：' + JSON.stringify(ts));
+    assert.equal((await H.visibleDialog()).kind, 'none');
+  } finally { s.cleanup(); }
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);
