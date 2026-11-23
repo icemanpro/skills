@@ -9,9 +9,9 @@
 | SPA 路由 | `#/shared_space/folder/{id}` | 根容器是 `folder/1`；个人空间的路由未验证 |
 | 应用入口 | `?launchApp=SYNO.Foto.AppInstance` | 直接 goto 该 URL 可保持登录态 |
 | 条目卡片 | `[data-testid="file-clickable-area"]` | 卡片 id 在 `file-draggable-zone-(\d+)` 里 |
-| 坏图 | class `synofoto-item-image-broken`（位于 `div[data-testid="item-image-status"]`） | 照片/视频共用，与条目类型无关 |
-| 视频条目 | class `synofoto-item-image-video` | 同样能进「生成预览」队列 |
-| 未加载缩略图 | `img[data-testid="item-image"]` 没有 `src` 属性 | **提交后同一秒就消失，不能当完成信号** |
+| 坏图 | class `synofoto-item-image-broken`（位于 `div[data-testid="item-image-status"]`） | 照片与**标准容器**视频共用这一判定；但卡片还有第三态 `nosrc`（既不 broken 也不 loaded），按 broken 选卡片会一张都选不到 —— 见陷阱 40 |
+| 视频条目 | class `synofoto-item-image-video` | 标准容器能进「生成预览」队列并转绿；**非标准容器（NVR 定长分段 `hiv*.mp4` 等）提交被受理却零转换**，见陷阱 41 |
+| 未加载缩略图（`nosrc`，**第三态**） | `img[data-testid="item-image"]` 没有 `src` 属性 | 两种成因：① 提交后同一秒 src 就有了，所以不能当完成信号；② 元数据/容器取不到帧时**长期停在 nosrc**，此时 `bad=0` 也不代表干净（陷阱 40/41） |
 | 已加载缩略图（**唯一可信的完成信号**） | `[data-testid="file-clickable-area"]:has([data-testid="item-image"].synofoto-item-image-loaded)` | `loaded >= all` 才算转换完成 |
 | 子目录卡片 | `[data-testid="folder-click-area"]`；快照里按 `folder-draggable-zone-(\d+)` 切分 | `H.st.folders` 用快照切分；换版本时先与 locator 计数交叉验证 |
 | 选中态（**每卡片 2 节点**） | `[data-testid="basic-selectable_0"].checked` + `.synofoto-selectable-wrapper.checked` | 用它计数会翻倍 |
@@ -301,6 +301,66 @@
     - 判读口径：`swept` 恰好 100 而 `total>100`、`sent:0`、`blocked:'window-cap'`/`stuck-window` ⇒ 先怀疑**装载上限**，别再去切尺寸；看 `tr` 的 `unstick` 行：`changed:true` 或 `grew:true` 就是解钉成功；`ok:false` 时再看 `dir`/`want` —— `dir:null` = 菜单方向读不出来（退回点了降序），`dir`/`want` 都有值却仍 false = 点了相反方向也没换窗，这两种才需要人工切排序再扫。修完仍以**逐项 HEAD** 定论（DOM 的 `bad=0` 只覆盖渲染窗口）。
     - 未解释的变异（如实记录，不用于任何结论）：27242 在 small 下曾有一次装载全部 109 条，随后五次可比对照都只装 100 条。
 
+40. **`nosrc` 是第三态（既不 `broken` 也不 `loaded`）：按 broken 过滤的选择会整目录空转，必须按条目 id 强选（2026-11-23 实测 29957/29958，强选实提交 + 逐项 HEAD 取证）**
+    - 现场：两支监控录像目录的窗口读数是 `{all:81, bad:0, loaded:0, nosrc:81, total:439}` —— 卡片渲染出来了，但既没挂 `synofoto-item-image-broken`、也没 `loaded`。逐项 HEAD 却是 `smBad 439 / xlBad 439`（全缺）。
+    - **引擎现状（判据已按 TDD 进库，2026-11-23；选择原语仍按 broken 过滤）**：`H.selBrokenIds` 只点「目标 id 里仍 `broken` 且未 checked」的卡片（`if (!c.querySelector('.synofoto-item-image-broken')) continue;`），`pumpX2` 的候选因此恒空 ⇒ 旧台账反复 `blocked:'stuck-window'` + `sent:0`，`repairPass` 每轮零推进；`tot<=win` 的小目录更糟——旧代码在「bad=0 且一窗装得下」那条出口直接 `clean:true/done:true`（假干净）。**现在判据在库里**：纯函数 `H.nosrcWindow(a)` 只认「整窗无 broken + 无 loaded + 全 nosrc」（空窗、混合窗口一律 false），`H.nosrcConfirm(a)` 等一个安定拍（`H.NOSRC_SETTLE_MS` 2200ms）**复读同一窗口**才确认（刚进目录的瞬时态同样全 nosrc，复读读空 = 没证据、不确认）；`pumpX2` 在三处认它——小目录早退出口、推不动分支（**排在切尺寸/换排序之前**，那两条解钉路对这一态无效、白烧往返）、末尾 `clean` 公式（`&& !nosrcWin`）——如实记 **`blocked:'nosrc-window'`、`clean:false`、`done:false`、`nosrc:true`**，`L.tr` 留 `nosrc {win,confirmed,re}` 与 `nosrc-window {tot,win,seen}` 两行；`workerX2` 的 bad 分类也认它。上层 `submitAndDrain` 因此不会把它当干净放行：零提交 + 不干净 ⇒ 走一次逐项 HEAD，四零才 head-clean 放行，仍缺就 `SUBMIT_BLOCKED`。**强选已按 TDD 进引擎（2026-11-23，入口只在修复轮）**：`H.selNeedIds(ids, cap)` 与 `selBrokenIds` 同形但**去掉 broken 过滤**（只点目标 id、已 checked 绝不再点、绝不滚动、本窗贪心选满 cap 就停），`H.forceSubmit(id, opts)` 编排整条配方；`H.repairPass` 在 `pumpX2` 报 `blocked:'nosrc-window'` 时自动调它，**主扫描口径不变**（`pumpX2` 的候选仍按 broken 过滤，`processTree`/`submitAndDrain` 仍如实暂停 `SUBMIT_BLOCKED`）。判 stuck 的门槛仍是「逐张试过、页面不承认选中」，nosrc 不是「点不动」，`forceSubmit` **一个 `stuckIds` 都不造**，也别把它当装载上限（陷阱 39）。回归 `test_nosrc_window.mjs` 13 例（现场 81/439 形状、小目录假干净复现、瞬时态照常提交、混合窗口仍 stuck-window、真干净目录零额外快照往返、submitAndDrain 两条路）+ `test_force_submit.mjs` 23 例。
+    - **`H.forceSubmit` 的护栏与判据（逐条由 `test_force_submit.mjs` 钉住）**：① 前台闸 `waitMs:0`，hidden ⇒ `tab-hidden` 零导航零点击；② `L.skipped[id]`（用户已决定跳过）⇒ `skipped`，一个动作都不做、连 HEAD 都不跑；③ 缺失清单来自**逐项 HEAD**（`opts.need`/`opts.head` 可复用），报错或没回话 ⇒ `head-err` 停机，绝不瞎选；④ 剔掉 `L.subm[id]` 已提交过的之后为空 ⇒ `already-submitted`，只等转换、**绝不重提**挤占 120 配额；⑤ 进目录重试 `H.FORCE_ENTER_TRIES` 5 次（实测第 3 次才渲染），仍 `{all:0}` ⇒ `not-rendered`（整站卡死是人工停机点）；⑥ `H.dialogGate()` 不 ok ⇒ `dialog-blocking`，选卡片与工具条一个都不点；⑦ 逐窗 `H.selNeedIds(need, cap - sel.length)` + `H.pageDown()`，窗口 key 不变 / 选满 `H.FORCE_CAP` 90 / `H.FORCE_MAX_WINDOWS` 14 / 预算用尽（`force-budget`）就停；⑧ 一张都选不到 ⇒ `force-no-sel`，不点工具条；⑨ `H.genToolbar()` 后**先查配额弹窗**（`quota` ⇒ 整批驳回、`dismissDialog` 后不重提），再按 `GEN_CONFIRM_MS`/`GEN_POLL_MS` 复读 `H.selCount2()`，**受理只认「点击后选中清零」**（`selection-cleared`，陷阱 22）—— nosrc 态没有 broken 可数，`H.selBroken` 那把尺子恒 0、**不能当证据**；仍 `checked>0` ⇒ `force-unconfirmed`，`sent:0` 且不记账；⑩ 受理后按条目 id 记 `L.subm`/`L.totSent`/`L.needDrain`（`why:'force'`）/`L.forceStat`（`tries/sent/need/windows/zeroRounds`）+ `L.tr` 的 `force {ok,sent,windows,need,blocked}` 行 + `H.persist('force-'+id)`。返回 `{ok,sent,clicked,windows,need,blocked,h}`，`h` 是本轮那次 HEAD，`repairPass` **复用它当本轮前态**（不重复审计，905 条一次约 20s），下一格再复验。
+    - **零转换保护 `force-zero`（陷阱 41 的自动化护栏）**：`repairPass` 在「整目录已提交（`headOnly`）+ 有上轮读数（`prev.smBad != null`）+ 本轮缺口零下降（`got === 0`）」时推进 `L.forceStat[id].zeroRounds`，**连续两轮** ⇒ `paused:'force-zero'` 收尾并报 `rep.zero = [id, smBad, xlBad, 已提交数]`，**停机问用户**（跳过 / 先 `fix-nvr-video` 重封装）。首轮零下降不停机（转换本来就要等）；缺口一下降就归零。**引擎绝不自动写 `L.skipped`、绝不写 `p2.done`** —— 丢弃决定是用户的。强选路上的 `tab-hidden`/`head-err`/`dialog-blocking`/`not-rendered` 与 HEAD/前台闸同级：立即收尾，不碰下一个目录。
+    - **强选受理 ≠ 转绿**：结论一律以逐项 HEAD 为准（29957/29958 提交后零转换，见陷阱 41）。
+    - 判读签名：`bad===0 && nosrc>0 && loaded===0` 且逐项 HEAD 仍缺 ⇒ nosrc 态。与陷阱 26 里 4196 那批区分：那批读数是 `{all:6, bad:6, loaded:0, nosrc:6}`（**broken 已挂上**，只是 src 还没有），原地停 138s 后 HEAD 仍 6/6 缺 ⇒ 证明「浏览本身不生成预览」；本条是 `bad:0` 的纯 nosrc 态，broken 过滤器**根本看不到这些卡片**，所以连提交都发不出去。
+    - **手工配方（兜底：引擎已在修复轮自动做，下面这份留给人工单目录补提 / 引擎停机后接管）：按 id 强选（绕过 broken 过滤）+ 本窗贪心 + 工具条提交。** `need` 是该目录逐项 HEAD 的缺失 id 全集（不是前 N 条），一次 evaluate 在本窗里凡是命中 `need` 的就点，选满上限为止；逐窗 `H.pageDown()` 累积到 cap：
+      ```js
+      // cap 90 < 120 空间配额；need = HEAD 缺失 id 全集（内联进源码，shim 会丢 evaluate 第二参）
+      var src = 'async function(){var t=new Set(' + JSON.stringify(need) + ');var cap=90;'
+        + 'var cs=[].slice.call(document.querySelectorAll(\'[data-testid="file-clickable-area"]\'));var out=[];'
+        + 'for(var i=0;i<cs.length;i++){var c=cs[i];'
+        + 'var m=(c.innerHTML.match(/file-draggable-zone-(\\d+)/)||[])[1];if(!m||!t.has(m))continue;'
+        + 'var w=c.querySelector(".synofoto-selectable-wrapper");'
+        + 'if(w&&w.className.indexOf("checked")>=0){out.push(m);continue;}'   // 开关：已选中绝不再点
+        + 'var b=c.querySelector(\'button[data-testid="select-button"]\');if(!b)continue;b.click();'
+        + 'var w2=c.querySelector(".synofoto-selectable-wrapper");'
+        + 'if(w2&&w2.className.indexOf("checked")>=0){out.push(m);}'
+        + 'if(out.length>=cap)break;}return out;}';
+      var sel = [];
+      for (var wi = 0; wi < 14 && sel.length < 90; wi++) {
+        var got = await H.G().locator('body').evaluate(src);          // page.evaluate 恒 null，必须走 locator
+        (got || []).forEach(function (id) { if (sel.indexOf(id) < 0) sel.push(id); });
+        await H.pageDown(); await H.sleep(1500);
+      }
+      var gate = await H.dialogGate();                                 // 危险/未知弹窗 ⇒ 停机，一个按钮都不点
+      if (gate.ok) { await H.genToolbar(); await H.sleep(4000); }
+      // 点击后 checked 清零 = 提交被受理（selection-cleared 签名，见陷阱 22）；仍要逐项 HEAD 才知道转没转
+      sel.forEach(function (itemId) { LED.subm[id] = LED.subm[id] || {}; LED.subm[id][itemId] = 1; LED.totSent++; });
+      await H.persist('tail-force-' + id);
+      ```
+    - **必须「本窗贪心」，不许按 API 顺序切前 N 条**：页面当前排序与 `SYNO.FotoTeam.Browse.Item` 的 `takentime` 升序**不同源**。实测 `need.slice(0,80)` 在 81 张的窗口里只命中 **10** 张，三轮 `selected=10/80`、`subm` 停在 10（反复提交同样 10 条）；改成「本窗里凡是还缺的就选」后一次选满 **90** 张。
+    - **进目录要重试**：这两支大目录 `H.goto` 后常读到 `{all:0, total:null}` + 转圈，重试到第 **3** 次才渲染出 81 张。单次 `waitRender` 失败不能当「目录空 / 不可达」（上层口径仍是暂停 `NOT_RENDERED`，绝不标 done）：
+      ```js
+      async function enter(id) { for (var k = 0; k < 5; k++) { await H.goto(id); var s = await H.st(); if (s && s.all > 0) return s; await H.sleep(6000); } return await H.st(); }
+      ```
+    - **整站网格卡死是人工停机点**：中途出现「所有目录都 `{all:0}` + 转圈」（扩展横幅还挂着），自动 goto / reload 都无效，要请人刷新该标签页；刷新后恢复。别把它误诊成选择器改版或目录空。
+    - 强选提交成功 **≠** 转绿：受理签名只说明任务进了队列，结论一律以逐项 HEAD 为准（这两支提交后零转换，见陷阱 41）。
+
+41. **提交被受理却零转换：非标准 NVR 分段录像与 0 字节原片本来就出不了预览 ⇒ 记 `skipped`，不许伪造完成（2026-11-23 实测 29957/29958/29743，用户决定跳过）**
+    - 文件特征（**按文件特征跳过，不按目录 id 硬编码**）：文件名全是 `hiv00000.mp4` / `hiv00001.mp4` 这种序号模式，每段**正好 268435456 字节 = 256 MiB**（录像机定长分段导出），两支合计 1320 段约 336 GB。其他年份遇到同类文件同样跳过。
+    - 实测证据链：强选 90 张 → `H.genToolbar()` → 选中清零（受理）→ 累计提交 100 条 → **20+ 分钟后这 100 条 HEAD 仍全 404**；4.5 分钟内对前 30 条做 4 次采样，转绿数恒 **0**；页面顶部「Synology Image Assistant 正在生成预览图/压缩视频…」**横幅消失 = 队列空闲、扩展没在处理它们**（不是转换慢）。29958 历史提交 49 条同样 0 转换。
+    - **反例对照（排除「文件大就不行」「视频就不行」）**：28650 里 153.7 MB 的单视频能正常转绿；2024 全树 25 支含视频目录中 **23 支**已 HEAD 转绿。所以问题在**容器非标准、浏览器端取不到帧**。
+    - **未验证的部分（如实标注）**：具体容器/编码（MPEG-PS、裸 H.265 等）没取证 —— `SYNO.FotoTeam.Browse.Item` 的 `list` 加 `additional:["thumbnail","video"]`、以及 `method=get` 加 additional 都返回**非 JSON**，只拿到 `filename/filesize/type/indexed_time`。要定性走 `fix-nvr-video` skill 的文件头诊断（`00 00 01 BA` 等），别在这里猜编码。
+    - 另一类数据缺陷：**0 字节原片**。29743 的 1732 张照片已好 1731 张，唯一没好的 524524（`IMG_…_uw_original.jpg`）`filesize=0`、缩略图元数据 `sm:"broken"`、本轮重复提交 **285** 次仍 404。原片是空的，预览重建无从下手 ⇒ 需补传原图或删掉该空条目（用户侧动作）。
+    - **处置（用户决定跳过后，四步都要做）**：
+      ```js
+      LED.skipped = LED.skipped || {};
+      LED.skipped[id] = { reason: 'nvr-nonstandard-video',            // 或 'zero-byte-original' + items:[itemId]
+        rule: 'hiv*.mp4 定长分段（非标准容器，浏览器端无法取帧）', n: 439, by: 'user', decidedAt: new Date().toISOString() };
+      LED.res2[id] = LED.res2[id] || {}; LED.res2[id].skipped = LED.skipped[id].reason;
+      delete LED.needDrain[id];                                        // 跳过就不再欠排空
+      await H.persist('skip-' + id);                                   // 必须核对返回 true（被拒时返回字符串）
+      ```
+      **绝不写 `p2.done=1`**（那是谎报 HEAD 转绿），也不写 `2`（不是「六次仍坏」）。`skipped` 是白名单外的附加字段，`persist` 会落盘、`load` 会读回；决定与证据另写一份独立 JSON（`skip-*.json`）。
+    - **跳过目录要从修复清单里剔掉**：`H.repairPass` / `p2Pass` 仍不按 `skipped` 跳目录，调用方自己 `ids = order.filter(id => !LED.skipped[id])`，否则每轮都空跑导航 + 选择预算。（`H.forceSubmit` 认它：即使漏进了清单，强选那一步也会 `blocked:'skipped'` 零动作退出。）
+    - 报告口径：与 `folder-cover-broken` 并列**单列**，既不算失败也不算完成；缺失数要写成「sm 36268 → 1321，其中 1320 是跳过的分段录像 + 1 是 0 字节原片」，**别把跳过说成修好**。
+    - 若日后确实要给这些录像出预览：先按 `fix-nvr-video` 无损重封装成带 faststart 与关键帧索引的标准 MP4，再走预览重建流程。重封装耗时且改原文件，是**用户侧动作**，不自动跑。
+
 ## 台账落盘与自愈（已按 TDD 修，`test_persist_atomic.mjs`）
 
 - **原子替换**：`persist()` 先写 `<台账>.tmp` 再 `renameSync` 覆盖主文件，跑完不留 `.tmp`。起因是实测事故：直接 `writeFileSync` 覆写 900KB 台账时，常驻监视进程读到半截文件，报 `SyntaxError: Expected double-quoted property name in JSON at position 930625`。写的人自己没事，但**内核若恰好在同一时刻被回收**，重启 `load()` 会抛异常 → 二轮游标从零开始。
@@ -330,7 +390,10 @@ res2[id].headDecline = {at, why, …}             // 审计跑了却没放行 �
                                                // why='probe-<err>'：接口自己失败（HEAD_NO_RESULT / ITEMS_API / PAGE_CAP），带 code、pages
                                                // why='probe-throw'：调用抛错，带报错原文（区分 803 掉登录与桥超时）
                                                // 两条都各落一次 persist 标记（head-clean-<id> / head-decline-<id>）；dialog-blocking 两支都不写
-subm[id][itemId]   = 1                          // 本目录提交过的条目 id（跨轮只作记录，不作重提门槛）
+subm[id][itemId]   = 1                          // 本目录提交过的条目 id（跨轮累计）
+                                               // 两处当门槛用：repairPass 的 headOnly 护栏（subm 数 >= needDrain.total ⇒ 只 HEAD 复验）、
+                                               //   H.forceSubmit 的重提门槛（need 剔掉 subm 后为空 ⇒ already-submitted，绝不重提挤占配额）
+                                               // pumpX2 仍只用它作记录（本轮去重靠内存 runDone）
 stuckIds[itemId]   = {folder, video, why}       // 只应记录「确实无法选中」的条目
 vQueue             = [id...]                    // 待处理队列；quota/budget/stuck-window/gp-* 会重新入尾，最多 3 次
 pendingSamples     = [id...]                    // 空间级排空探针目录（刚提交过、之前是好的）
@@ -349,6 +412,18 @@ p2.done[id]        = 1 | 2 | 3                  // 二轮游标：1=亲验干净
 repairStat[id]     = {tries, smBad, xlBad, n, prevSmBad, got, sent, blocked, indet, total0, at, green?, empty?}
                                                // H.repairPass 的逐目录修复记账：got = 上一轮至今少了几张（唯一可信的推进量）
                                                // indet = nock + other + errs（这一轮测不准的条目数），非 0 时不登记完成
+                                               // nosrc 目录自动强选后 sent 是强选受理量、blocked 仍留 'nosrc-window'（另带 force:true）
+forceStat[id]      = {tries, sent, need, windows, zeroRounds, smBad?, xlBad?, n?, at}
+                                               // H.forceSubmit 的强选记账（附加字段，persist 落盘）；zeroRounds 由 repairPass 推进：
+                                               // headOnly + 有上轮读数 + 本轮缺口零下降 ⇒ ++，>=2 ⇒ paused:'force-zero' 停机问用户
+                                               // 缺口一下降就归零；强选受理成功也归零（新任务进了队列）。引擎绝不据此自动写 skipped
+skipped[id]        = {reason, rule?|items?, n, greenItems?, by, decidedAt}
+                                               // 用户决定跳过 / 数据缺陷导致本来就出不了预览（附加字段，persist 落盘、load 读回）
+                                               // reason='nvr-nonstandard-video'：hiv*.mp4 定长分段等非标准容器，提交被受理却零转换（陷阱 41）
+                                               // reason='zero-byte-original'：原片 filesize=0，带 items:[itemId] 与 greenItems（同目录已转绿数）
+                                               // 记 skipped 时同步 res2[id].skipped + delete needDrain[id]；**绝不写 p2.done=1/2**
+                                               // H.forceSubmit 认它（skipped 目录一个动作都不做）；repairPass/p2Pass 仍不按它跳目录，
+                                               //   ids 要调用方自己 filter 掉（否则每轮空跑导航 + 选择预算）
 totSent            = n                          // 该台账累计提交条目数
 ```
 

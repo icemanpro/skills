@@ -1,0 +1,74 @@
+# regression run 2026-11-20T09:40:11+08:00 node v24.22.1
+== test_boot_adopt.mjs (rc=0)
+8 passed, 0 failed
+== test_children.mjs (rc=0)
+9 passed, 0 failed
+== test_dialog_guard.mjs (rc=0)
+21 passed, 0 failed
+== test_doc_coverage.mjs (rc=0)
+doc_coverage: 57 passed, 0 failed
+== test_drain.mjs (rc=0)
+14 passed, 0 failed
+== test_drain_loop.mjs (rc=0)
+12 passed, 0 failed
+== test_fast.mjs (rc=0)
+10 passed, 0 failed
+== test_gap_ops.mjs (rc=0)
+gap_ops: 26 passed, 0 failed
+== test_gap_progress.mjs (rc=0)
+gap_progress: 6 passed, 0 failed
+== test_goto_reload.mjs (rc=0)
+goto_reload: 3 passed, 0 failed
+== test_head_audit.mjs (rc=0)
+head_audit: 8 passed, 0 failed
+== test_head_clean.mjs (rc=0)
+head_clean: 21 passed, 0 failed
+== test_mount_cap.mjs (rc=0)
+mount_cap: 9 passed, 0 failed
+== test_p2_pass.mjs (rc=0)
+16 passed, 0 failed
+== test_persist_atomic.mjs (rc=0)
+3 passed, 0 failed
+== test_persist_extra.mjs (rc=0)
+6 passed, 0 failed
+== test_persist_p2.mjs (rc=0)
+persist_p2: 7 passed, 0 failed
+== test_publish_hygiene.mjs (rc=0)
+11 passed, 0 failed
+== test_pump_coverage.mjs (rc=0)
+pump_coverage: 3 passed, 0 failed
+== test_render_gate.mjs (rc=0)
+10 passed, 0 failed
+== test_repair_pass.mjs (rc=0)
+18 passed, 0 failed
+== test_revoke_marks.mjs (rc=0)
+revoke_marks: 33 passed, 0 failed
+== test_scroll_step.mjs (rc=0)
+scroll_step: 8 passed, 0 failed
+== test_sel.mjs (rc=0)
+4 passed, 0 failed
+== test_sel_broken_ids.mjs (rc=0)
+sel_broken_ids: 3 passed, 0 failed
+== test_sel_integrity.mjs (rc=0)
+sel_integrity: 12 passed, 0 failed
+== test_sel_shift.mjs (rc=0)
+sel_shift: 2 passed, 0 failed
+== test_settle.mjs (rc=0)
+9 passed, 0 failed
+== test_size_trap.mjs (rc=0)
+size_trap: 9 passed, 0 failed
+== test_submit_drain.mjs (rc=0)
+19 passed, 0 failed
+== test_summarize.mjs (rc=0)
+8 passed, 0 failed
+== test_tail_reserve.mjs (rc=0)
+6 passed, 0 failed
+== test_toolbar_gen.mjs (rc=0)
+21 passed, 0 failed
+== test_tree_false_done.mjs (rc=0)
+10 passed, 0 failed
+== test_unstick_list.mjs (rc=0)
+unstick_list: 16 passed, 0 failed
+== test_window_cap.mjs (rc=0)
+window_cap: 8 passed, 0 failed
+TOTAL: 446 passed, 0 failed

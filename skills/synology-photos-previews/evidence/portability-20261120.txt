@@ -1,0 +1,2 @@
+# portability run 2026-11-20T09:41:01+08:00 path=/tmp/synophotos-portability/synology-photos-previews/scripts
+TOTAL: 36 files passed, 0 files failed

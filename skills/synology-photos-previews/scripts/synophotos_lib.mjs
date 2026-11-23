@@ -755,6 +755,44 @@ H.selBrokenIds = async function (ids) {
   return { clicked: [], n: 0 };
 };
 
+// 按条目 id 强选（2026-11-23，nosrc 第三态）：与 selBrokenIds 同形，但**去掉 broken 过滤**。
+// nosrc 卡片既没挂 synofoto-item-image-broken 也没 loaded，按 broken 选一张都选不到（dom-notes 陷阱 40）。
+// 其余护栏一条不减：只点「目标 id 命中」的卡片、已 checked 绝不再点（select-button 是开关）、
+// 绝不滚动虚拟列表（滚动会让快照下标失效）；cap 是「本次还能选几张」，本窗贪心选满就停，
+// 防超选挤占每空间 120 条待处理配额。返回 {clicked, n}，读不到/抛错一律退空集。
+H.FORCE_CAP = 90;                 // < 120 空间配额，留出别的目录已在排队的余量
+H.FORCE_MAX_WINDOWS = 14;
+H.FORCE_DWELL_MS = 1500;
+H.FORCE_ENTER_TRIES = 5;          // 实测 goto 后常读到 {all:0,total:null}+转圈，第 3 次才渲染
+H.FORCE_ENTER_WAIT_MS = 6000;
+H.selNeedIds = async function (ids, cap) {
+  var list = (ids || []).map(String).filter(function (x) { return x.length; });
+  if (!list.length) return { clicked: [], n: 0 };
+  var lim = Math.max(1, Number(cap == null ? H.FORCE_CAP : cap) || 1);
+  var tset = {}; list.forEach(function (x) { tset[x] = 1; });
+  // shim 约束：源码必须「求值后是一个函数」（IIFE 会被拒）、第二个参数会被丢掉 ⇒ 数据内联
+  var src = 'async function () {'
+    + ' var tset = ' + JSON.stringify(tset) + '; var cap = ' + lim + ';'
+    + ' var cards = document.querySelectorAll(\'[data-testid="file-clickable-area"]\');'
+    + ' var clicked = [];'
+    + ' for (var i = 0; i < cards.length; i++) {'
+    + '   var c = cards[i]; var m = c.innerHTML.match(/file-draggable-zone-(\\d+)/); if (!m) continue;'
+    + '   var cid = m[1]; if (!tset[cid]) continue;'   // 只点目标 id，非目标不碰（不按 broken 过滤）
+    + '   var on = !!c.querySelector(\'.synofoto-selectable-wrapper.checked\');'
+    + '   var b = c.querySelector(\'button[data-testid="select-button"]\');'
+    + '   if (b && !on) b.click();'   // 开关：已选中绝不再点（再点会取消选中）
+    + '   if (c.querySelector(\'.synofoto-selectable-wrapper.checked\')) clicked.push(cid);'
+    + '   if (clicked.length >= cap) break;'   // 本窗贪心选满就停
+    + ' }'
+    + ' return { clicked: clicked, n: clicked.length };'
+    + '}';
+  var r = null;
+  try { r = await H.G(() => H.PW().locator('body').evaluate(src)); } catch (e) { return { clicked: [], n: 0 }; }
+  if (r && Array.isArray(r.clicked)) return { clicked: r.clicked.map(String), n: r.clicked.length };
+  if (typeof r === 'string') { try { var p = JSON.parse(r); if (p && Array.isArray(p.clicked)) return { clicked: p.clicked.map(String), n: p.clicked.length }; } catch (e2) {} }
+  return { clicked: [], n: 0 };
+};
+
 // 工具条里的「生成预览」：选中之后 DOM 里就存在这个按钮（不在右键菜单里，被 park 在 x=-49992，
 // 视觉隐藏但 JS click 有效）。实测（2026-11-11，目录 2709 选 29 张）：点它之后 broken 29→0、
 // drain 判 converted 29/29，与右键菜单提交完全等效，却省掉一次 5-7s 的真实右键。
@@ -1036,7 +1074,7 @@ H.submitAndDrain = async function (node, total, deadline, phase, opts) {
   }
   if (r.blocked === 'not-rendered') return { r: r, dr: null, pause: 'NOT_RENDERED', submitted: 0 };   // 页面没渲染出来，绝不标 done
   // 零提交分两种：clean=true 是页面本来就干净，可以走；否则 blocked 说明一张都没提交进去
-  // （budget / sel-fail / gp-* / quota / stuck-window / window-cap），必须暂停。返回 pause=null 会让
+  // （budget / sel-fail / gp-* / quota / stuck-window / window-cap / nosrc-window），必须暂停。返回 pause=null 会让
   // processTree 的叶子分支无条件标 done —— 2026-11-11 的 7333/7335/7336 就是这样假完成的。
   if (!(r.sent > 0)) {
     if (r.clean) {
@@ -1217,12 +1255,18 @@ H.p2Pass = async function (opts) {
  *   还顺带给出「这一格少了几张」这个唯一可信的推进量。
  * opts: ids（必填，调用方定顺序）、deadline、pumpMs（每目录提交预算，默认 150000）、
  *       headReserve（HEAD 预留，默认 45000）、tag、skip
- * 三条硬规则（判据由 scripts/test_repair_pass.mjs 钉住）：
+ * 六条硬规则（判据由 scripts/test_repair_pass.mjs + test_force_submit.mjs 钉住）：
  *   ① 只有 HEAD 四零才登记 p2.done=1 并销欠账；n===0（整目录没有直属条目）判 empty 同样登记，
  *      但「压根没返回结果」（NO_RESULT）按测不了停机 —— 探针挂了不是空目录；
  *   ② 仍缺**不 strike、不写 2**，只在 L.repairStat 里推进 tries/resolved，并把欠账留在 needDrain；
  *   ③ headAudit 报错（803/NOT_JSON/PAGE_CAP）或没回话 = 人工停机点：立即收尾，绝不把「测不了」当「已修好」；
- *   ④ 前台闸**每个目录前都过一次**（一格 6+ 分钟，进门那一次管不了一整格；被遮挡后继续提交 = 白烧配额）。 */
+ *   ④ 前台闸**每个目录前都过一次**（一格 6+ 分钟，进门那一次管不了一整格；被遮挡后继续提交 = 白烧配额）；
+ *   ⑤ pumpX2 回 blocked:'nosrc-window'（整窗既不 broken 也不 loaded，按 broken 选卡片恒空）⇒ 本格自动
+ *      H.forceSubmit 按条目 id 强选（十道护栏见该函数注释），并复用它那次 HEAD 当本轮前态，不重复审计；
+ *      别的 blocked（stuck-window 等）不触发强选。tab-hidden/head-err/dialog-blocking/not-rendered 立即收尾；
+ *   ⑥ 强选受理 ≠ 转绿：headOnly 复验连续两轮缺口零下降（prev.smBad != null && got === 0）⇒ 收尾
+ *      paused:'force-zero' 并回报 rep.zero=[id,smBad,xlBad,已提交数]，交用户定性（NVR 非标准容器 / 0 字节原片）。
+ *      **引擎绝不自动写 L.skipped 或 p2.done** —— 跳过与完成都是用户的决定；第一轮零下降不停机（可能还没排到）。 */
 H.repairPass = async function (opts) {
   var o = opts || {};
   var ids = o.ids || [];
@@ -1231,9 +1275,9 @@ H.repairPass = async function (opts) {
   var headReserve = o.headReserve == null ? 45000 : Number(o.headReserve);
   var tag = o.tag || 'repair';
   L.retry = L.retry || {}; L.p2 = L.p2 || {}; L.p2.done = L.p2.done || {};
-  L.needDrain = L.needDrain || {}; L.repairStat = L.repairStat || {};
+  L.needDrain = L.needDrain || {}; L.repairStat = L.repairStat || {}; L.forceStat = L.forceStat || {};
   var t0 = Date.now();
-  var rep = { seen: 0, green: 0, empty: 0, dirty: 0, sent: 0, resolved: 0, skipped: 0, headOnly: 0, left: 0, paused: null, errs: [], samp: [] };
+  var rep = { seen: 0, green: 0, empty: 0, dirty: 0, sent: 0, resolved: 0, skipped: 0, headOnly: 0, forced: 0, zero: null, left: 0, paused: null, errs: [], samp: [] };
   var finish = async function (why) {
     rep.left = ids.filter(function (x) { return L.p2.done[String(x)] !== 1; }).length;
     if (why) rep.paused = why;
@@ -1263,17 +1307,35 @@ H.repairPass = async function (opts) {
     // 要 pump 的目录仍需 room>=pumpMs（提交一轮 + HEAD）。闸必须在 headOnly 判定之后——否则短 deadline
     // 纯 HEAD 复验/登记会被 pumpMs 闸误停 budget/seen:0，一张 HEAD 都没跑（实测 B 登记格被迫改用 deadline+200s）。
     if (room < (headOnly ? 0 : pumpMs)) return finish('budget');   // 绝不开着脏目录越线
-    var r;
+    var r, fr = null;
     if (headOnly) {
       rep.headOnly++;
     } else {
       try { r = await H.pumpX2(id, Math.min(pumpMs, room)); }
       catch (e) { rep.errs.push([id, 'pump ' + String((e && e.message) || e).slice(0, 60)]); return finish('pump-throw'); }
+      // nosrc 第三态（2026-11-23）：按 broken 过滤的泵一张都选不到 ⇒ 按条目 id 自动强选。
+      // 只在这一种 blocked 上触发（stuck-window/window-cap 仍走覆盖闸与解钉口径，不许被绕过）。
+      if (r && r.blocked === 'nosrc-window') {
+        try { fr = await H.forceSubmit(id, { deadline: Date.now() + Math.max(0, dl - Date.now() - headReserve) }); }
+        catch (e3) { rep.errs.push([id, 'force ' + String((e3 && e3.message) || e3).slice(0, 60)]); return finish('force-throw'); }
+        rep.forced++;
+        if (fr && fr.sent) r = Object.assign({}, r, { sent: fr.sent, force: true });
+        else if (fr && fr.blocked) r = Object.assign({}, r, { blocked: fr.blocked, force: true });
+        // 强选路上的停机点与 HEAD/前台闸同级：立即收尾，绝不继续跑下一个目录
+        if (fr && ['tab-hidden', 'head-err', 'dialog-blocking', 'not-rendered'].indexOf(fr.blocked) >= 0) {
+          rep.errs.push([id, 'force ' + fr.blocked + (fr.kind ? ':' + fr.kind : '')]);
+          return finish(fr.blocked);
+        }
+      }
     }
     rep.seen++; rep.sent += (r && r.sent) || 0;
     var h;
-    try { h = await H.headAudit(id); }
-    catch (e2) { rep.errs.push([id, 'head ' + String((e2 && e2.message) || e2).slice(0, 60)]); return finish('head-throw'); }
+    if (fr && fr.h && !fr.h.err) {
+      h = fr.h;                                  // 强选那次 HEAD 当本轮前态，不重复审计（下一格再复验）
+    } else {
+      try { h = await H.headAudit(id); }
+      catch (e2) { rep.errs.push([id, 'head ' + String((e2 && e2.message) || e2).slice(0, 60)]); return finish('head-throw'); }
+    }
     if (h && h.err) {                                    // 接口/登录问题：判不了就是停机点
       rep.errs.push([id, 'head ' + (h.code || h.err || h.why || 'ERR')]);
       return finish('head-err');
@@ -1307,10 +1369,150 @@ H.repairPass = async function (opts) {
     L.repairStat[id] = { tries: (prev.tries || 0) + 1, smBad: smBad, xlBad: xlBad, n: h.n,
       prevSmBad: prev.smBad == null ? null : prev.smBad, got: got, sent: (r && r.sent) || 0,
       blocked: (r && r.blocked) || null, indet: indet, total0: f.total || 0, at: new Date().toISOString() };
+    // 零转换保护（2026-11-23，陷阱 41）：整目录已提交（headOnly）且缺口相对上轮**零下降**，
+    // 说明这批文件可能本来就出不了预览（非标准 NVR 分段录像 / 0 字节原片）。连续两轮零下降就停机问用户，
+    // 绝不无限重提烧配额，也**绝不自动写 skipped / p2.done**（丢弃决定是用户的）。
+    var fs0 = L.forceStat[id] || {};
+    var zeroRounds = fs0.zeroRounds || 0;
+    if (headOnly && prev.smBad != null && got === 0) zeroRounds++;
+    else if (got > 0) zeroRounds = 0;
+    L.forceStat[id] = Object.assign({}, fs0, { zeroRounds: zeroRounds, smBad: smBad, xlBad: xlBad, n: h.n, at: new Date().toISOString() });
+    if (zeroRounds >= 2) {
+      rep.zero = [id, smBad, xlBad, Object.keys(L.subm[id] || {}).length];
+      return finish('force-zero');
+    }
     if (rep.samp.length < 6) rep.samp.push([id, h.n, smBad, xlBad, (r && r.sent) || 0, (r && r.blocked) || '']);
     if (rep.seen % 5 === 0) await H.persist(tag);
   }
   return finish(null);
+};
+
+/* ---------- nosrc 第三态判据（2026-11-23 实测 29957/29958） ---------- */
+// 卡片除了 loaded / broken 还有第三态：**既没挂 synofoto-item-image-broken，也没有缩略图 src**。
+// 现场读数 {all:81, bad:0, loaded:0, nosrc:81, total:439}，逐项 HEAD 实测 smBad 439 / xlBad 439（全缺）。
+// 只挑 broken 的选择原语（selBrokenIds / badOf）对这种窗口一张都选不到 ⇒ 旧引擎小目录报 clean:true/done:true
+// （假干净）、大目录报 stuck-window（与「列表钉死」混为一谈）。判据集中在下面两个函数，pumpX2 只调用它们。
+H.NOSRC_SETTLE_MS = 2200;
+// 纯函数：整窗「无 broken + 无 loaded + 全 nosrc」才算。混合窗口（部分 loaded）与空窗口一律 false ——
+// 没读数就没有结论，部分没加载也不许当成整窗 nosrc。
+H.nosrcWindow = function (a) {
+  if (!a || !a.length) return false;
+  for (var i = 0; i < a.length; i++) { var p = a[i]; if (!p || p.broken || p.loaded || !p.noSrc) return false; }
+  return true;
+};
+// 复读确认：**刚进目录的瞬时态同样全 nosrc**（卡片 ~1.3s 出现、broken 要等图片请求失败才挂上，
+// 实测 1320ms {bad:0} → 1934ms {bad:12}），所以一次读数什么都证明不了。等一个安定拍再读同一窗口：
+// 仍整窗 nosrc 才确认；挂上 broken 就把新快照交回调用方照常提交。复读读空 = 没证据，不确认。
+H.nosrcConfirm = async function (a, opts) {
+  var o = opts || {};
+  if (!H.nosrcWindow(a)) return { nosrc: false, ps: a || [] };
+  await H.sleep(o.waitMs == null ? H.NOSRC_SETTLE_MS : o.waitMs);
+  var b = H.parse(await H.snap());
+  if (!b || !b.length) return { nosrc: false, ps: a || [], why: 're-read-empty' };
+  return { nosrc: H.nosrcWindow(b), ps: b };
+};
+
+/* ---------- nosrc 目录的自动强选（2026-11-23，把手工配方做进引擎） ----------
+ * 为什么需要：nosrc 第三态的卡片没挂 broken，pumpX2 的候选恒空 ⇒ 如实报 blocked:'nosrc-window'、
+ *   sent:0（判据见上）。修复轮以前只能停下来让人手工跑「按 id 强选 + 本窗贪心 + 工具条提交」配方。
+ * 入口只在 H.repairPass（pumpX2 报 nosrc-window 时调一次）；processTree/submitAndDrain 口径不变，
+ *   仍如实暂停 SUBMIT_BLOCKED —— 主扫描不做绕过 broken 过滤的选择。
+ * 护栏（判据由 scripts/test_force_submit.mjs 钉住）：
+ *   ① 前台闸 waitMs:0：hidden 零动作（后台提交整批 stalled 还占配额）；
+ *   ② 用户已决定跳过的目录（L.skipped）一个动作都不做；
+ *   ③ 缺失清单来自逐项 HEAD（整目录真值），测不了/没回话 ⇒ head-err 停机，绝不瞎选；
+ *   ④ 剔掉 L.subm 已提交过的之后为空 ⇒ already-submitted，只等转换，绝不重提挤占 120 配额；
+ *   ⑤ 进目录重试（实测第 3 次才渲染）；5 次仍读不到瓦片 ⇒ not-rendered（整站卡死是人工停机点）；
+ *   ⑥ danger/other 弹窗 ⇒ dialog-blocking，选卡片与工具条一个都不点；
+ *   ⑦ 本窗贪心（不许按 API takentime 切前 N 条：页面排序不同源，实测 need.slice(0,80) 只命中 10 张）；
+ *   ⑧ 受理只认「点击后选中清零」（selection-cleared）：nosrc 态没有 broken 可数，selBroken 那把尺子
+ *      恒 0、不能当证据；仍 checked>0 ⇒ force-unconfirmed，不记账；配额弹窗 ⇒ quota，整批驳回不重提；
+ *   ⑨ 选不到 ⇒ force-no-sel，**不造 stuckIds**（nosrc 不是「点不动」）；
+ *   ⑩ 记账只按真正受理的那批：subm/totSent/needDrain/forceStat/tr/persist。
+ * 返回 {ok, sent, clicked, windows, need, blocked, h}；h 是本轮那次 HEAD，调用方复用它当本轮前态，
+ *   不重复审计（905 条一次约 20s）。**强选受理 ≠ 转绿**：结论一律以逐项 HEAD 为准（陷阱 41 零转换）。 */
+H.forceSubmit = async function (id, opts) {
+  var o = opts || {};
+  var fid = String(id), t0 = Date.now();
+  var cap = Number(o.cap == null ? H.FORCE_CAP : o.cap);
+  var maxWin = Number(o.maxWindows == null ? H.FORCE_MAX_WINDOWS : o.maxWindows);
+  var dl = o.deadline == null ? (Date.now() + (o.budgetMs == null ? 150000 : Number(o.budgetMs))) : Number(o.deadline);
+  L.subm = L.subm || {}; L.stuckIds = L.stuckIds || {}; L.needDrain = L.needDrain || {};
+  L.forceStat = L.forceStat || {}; L.tr = L.tr || [];
+  var push = function (m) { L.tr.push({ t: Date.now() - t0, id: fid, m: m }); if (L.tr.length > 900) L.tr.shift(); };
+  var out = function (e) {
+    var r = Object.assign({ id: fid, ok: false, sent: 0, clicked: [], windows: 0, need: [], blocked: null, h: null }, e);
+    push('force ' + JSON.stringify({ ok: r.ok, sent: r.sent, windows: r.windows, need: r.need.length, blocked: r.blocked }));
+    return r;
+  };
+  var g = await H.foregroundGate({ waitMs: o.waitVis == null ? 0 : Number(o.waitVis) });
+  if (!g.ok) return out({ blocked: 'tab-hidden' });
+  if (L.skipped && L.skipped[fid]) return out({ blocked: 'skipped', why: L.skipped[fid].reason });
+  var h = o.head || null;
+  if (!h && !o.need) {
+    try { h = await H.headAudit(fid); } catch (e) { return out({ blocked: 'head-err', err: String((e && e.message) || e).slice(0, 80) }); }
+    if (!h || h.err) return out({ blocked: 'head-err', err: (h && (h.code || h.err)) || 'NO_RESULT', h: h || null });
+  }
+  var need = (o.need || []).map(String);
+  if (!need.length && h) {
+    var uniq = {};
+    (h.smBad || []).concat(h.xlBad || []).forEach(function (x) { var k = String(x); if (!uniq[k]) { uniq[k] = 1; need.push(k); } });
+  }
+  var sub0 = L.subm[fid] || {};
+  need = need.filter(function (x) { return !sub0[x]; });
+  if (!need.length) return out({ blocked: 'already-submitted', h: h });
+  var st = null, tries = Number(o.enterTries == null ? H.FORCE_ENTER_TRIES : o.enterTries);
+  for (var k = 0; k < tries; k++) {
+    await H.goto(fid);
+    st = await H.st();
+    if (st && st.all > 0) break;
+    if (k < tries - 1) await H.sleep(H.FORCE_ENTER_WAIT_MS);
+  }
+  if (!st || !(st.all > 0)) return out({ blocked: 'not-rendered', need: need, h: h });
+  var gate = await H.dialogGate();
+  if (!gate.ok) return out({ blocked: 'dialog-blocking', kind: gate.kind, texts: gate.texts, need: need, h: h });
+  var sel = [], keys = {}, w = 0, blocked = null;
+  for (;;) {
+    if (Date.now() > dl) { blocked = 'force-budget'; break; }
+    var ps = H.parse(await H.snap());
+    if (!ps.length) break;
+    var key = ps.map(function (p) { return p.id; }).join(',');
+    if (keys[key]) break;                 // 窗口没动（推不动/到底）：再翻也是同一批
+    keys[key] = 1; w++;
+    var got = await H.selNeedIds(need, cap - sel.length);
+    (got.clicked || []).forEach(function (x) { var s = String(x); if (sel.indexOf(s) < 0) sel.push(s); });
+    if (sel.length >= cap || w >= maxWin) break;
+    await H.pageDown();
+    await H.sleep(H.FORCE_DWELL_MS);
+  }
+  if (blocked) return out({ blocked: blocked, clicked: sel, windows: w, need: need, h: h });
+  if (!sel.length) return out({ blocked: 'force-no-sel', windows: w, need: need, h: h });
+  if (Date.now() > dl) return out({ blocked: 'force-budget', clicked: sel, windows: w, need: need, h: h });
+  var tb = await H.genToolbar().catch(function () { return 'err'; });
+  if (tb !== 'clicked') return out({ blocked: 'force-no-btn', clicked: sel, windows: w, need: need, h: h });
+  await H.sleep(900);
+  if (await H.dialogOpen()) {              // 配额整批驳回：绝不重提
+    await H.dismissDialog();
+    return out({ blocked: 'quota', clicked: sel, windows: w, need: need, h: h });
+  }
+  var c0 = Date.now(), accepted = false, reads = 0;
+  for (;;) {
+    var cn = await H.selCount2().catch(function () { return null; });
+    reads++;
+    if (typeof cn === 'number' && cn === 0) { accepted = true; break; }
+    if (reads >= 4 || Date.now() - c0 >= H.GEN_CONFIRM_MS) break;
+    await H.sleep(H.GEN_POLL_MS);
+  }
+  if (!accepted) return out({ blocked: 'force-unconfirmed', clicked: sel, windows: w, need: need, h: h, reads: reads });
+  var sb = L.subm[fid] || (L.subm[fid] = {});
+  sel.forEach(function (x) { sb[x] = 1; delete L.stuckIds[x]; });
+  L.totSent = (L.totSent || 0) + sel.length;
+  L.needDrain[fid] = { total: (h && h.n) || ((L.folders[fid] || {}).total || 0), at: Date.now(), sent: sel.length, why: 'force' };
+  var prevF = L.forceStat[fid] || {};
+  L.forceStat[fid] = Object.assign({}, prevF, { tries: (prevF.tries || 0) + 1, sent: sel.length, need: need.length, windows: w, zeroRounds: 0, at: new Date().toISOString() });
+  if (L.pendingSamples && L.pendingSamples.indexOf(fid) < 0) L.pendingSamples.push(fid);
+  await H.persist('force-' + fid);
+  return out({ ok: true, sent: sel.length, clicked: sel, windows: w, need: need, h: h });
 };
 
 /* ---------- 逐目录引擎（提交优先，复检靠第二遍） ---------- */
@@ -1342,7 +1544,27 @@ H.pumpX2 = async function (id, budgetMs, opts) {
   // （2026-11-14 实测 6867；旧代码在这里调 sizeSmall，等于自己把列表钉死，随后 pageDown 推不动 ⇒ 零推进）。
   if (tot > 120 && win < 120) { await H.sizeMedium(); ps = H.parse(await H.snap()); win = ps.length; }
   // win 是「这次判干净覆盖了多少张」的证据：H.debtPaid 靠它决定能不能销 needDrain 欠账
-  if (badOf(ps).length === 0 && tot <= win) { var r1 = rec({ sent: 0, batches: 0, quota: 0, stillBadWindow: 0, windowsSeen: 1, win: win, clean: true, done: true, blocked: null }); L.vDone[id] = r1; return r1; }
+  // nosrc 第三态（判据见 H.nosrcWindow / H.nosrcConfirm）：整窗没挂 broken 也没缩略图 src ⇒
+  // 只挑 broken 的选择原语一张都选不到。旧代码在「bad=0 且 tot<=win」这条出口直接 clean:true/done:true
+  // （假干净），大目录则一路报 stuck-window，台账上分不清「列表钉死」与「这批条目根本没有缩略图可挂」。
+  // 只在窗口**看起来整窗 nosrc** 时才花复读那一趟往返：真干净 / 混合窗口零额外开销。
+  var nosrcWin = false;
+  var nosrcCheck = async function (a) {
+    if (!H.nosrcWindow(a)) return { nosrc: false, ps: a };
+    var c = await H.nosrcConfirm(a);
+    if (c.nosrc) nosrcWin = true;
+    push('nosrc ' + JSON.stringify({ win: (a || []).length, confirmed: !!c.nosrc, re: (c.ps || []).length, why: c.why || null }));
+    return c;
+  };
+  if (badOf(ps).length === 0 && tot <= win) {
+    var nc = await nosrcCheck(ps);
+    if (nc.ps && nc.ps.length) { ps = nc.ps; win = ps.length; }   // 复读可能挂上 broken：采纳新快照，别拿陈旧读数判干净
+    if (nc.nosrc) {
+      var rn = rec({ sent: 0, batches: 0, quota: 0, stillBadWindow: 0, windowsSeen: 1, win: win, swept: win, nosrc: true, clean: false, done: false, blocked: 'nosrc-window' });
+      L.vDone[id] = rn; return rn;
+    }
+    if (badOf(ps).length === 0 && tot <= win) { var r1 = rec({ sent: 0, batches: 0, quota: 0, stillBadWindow: 0, windowsSeen: 1, win: win, clean: true, done: true, blocked: null }); L.vDone[id] = r1; return r1; }
+  }
   var sub = L.subm[id] || (L.subm[id] = {});
   // 本轮内已提交的 id：broken 是瞬时状态，刚提交完仍会显示坏图，不去重就会重复提交并挤占配额
   var runDone = {};
@@ -1496,6 +1718,19 @@ H.pumpX2 = async function (id, budgetMs, opts) {
       var seenHere = Object.keys(seen).length;
       var coveredHere = tot <= ps.length || seenHere >= tot;
       if (cleanHere && !coveredHere && (tot - seenHere) <= await foldersOnce()) coveredHere = true;
+      // nosrc 第三态：窗口「干净」只是因为一张缩略图都没挂上（不是转换好了）。复读确认后如实记
+      // nosrc-window，**不再去切尺寸 / 换排序**（那两条解钉路救不了「没有 src 可挂」，白烧往返），
+      // 也绝不许走下面 cleanHere && coveredHere 那条干净出口。瞬时态（复读挂上 broken）回循环照常提交。
+      if (cleanHere) {
+        var nc2 = await nosrcCheck(p2);
+        if (nc2.ps && nc2.ps.length) p2 = nc2.ps;
+        if (nc2.nosrc) {
+          blocked = 'nosrc-window';
+          push('nosrc-window ' + JSON.stringify({ tot: tot, win: p2.length, seen: Object.keys(seen).length }));
+          break;
+        }
+        if (badOf(p2).length) { ps = p2; continue; }
+      }
       if (cleanHere && coveredHere) break;
       // 大目录首窗推不动、尾部根本没加载。**第一手解钉是切 medium**：实测 small 下 reload 后钉死
       // {n:100,sh:1508}，切 medium 当场增长（1508→4748）并恢复分页（dom-notes 陷阱 34）。只试一次。
@@ -1539,7 +1774,7 @@ H.pumpX2 = async function (id, budgetMs, opts) {
     var fo = await foldersOnce();   // 读不到 = 没证据（缓存 0），照旧拦；与上面那条出口共用同一份读数
     if (tot - seenN <= fo) covered = true; else blocked = 'window-cap';
   }
-  var r = rec({ sent: sent, batches: batches, quota: quota, drained: drained, stillBadWindow: fin, blocked: blocked, done: !blocked, windowsSeen: w, win: ps.length, swept: seenN, clean: (sent === 0 && fin === 0 && covered) });
+  var r = rec({ sent: sent, batches: batches, quota: quota, drained: drained, stillBadWindow: fin, blocked: blocked, done: !blocked, windowsSeen: w, win: ps.length, swept: seenN, nosrc: nosrcWin || undefined, clean: (sent === 0 && fin === 0 && covered && !nosrcWin) });
   L.vDone[id] = r;
   return r;
 };
@@ -1558,7 +1793,7 @@ H.workerX2 = async function (deadlineMs) {
     out.push([r.id, r.total, r.sent || 0, r.batches || 0, r.quota || 0, r.stillBadWindow === undefined ? '?' : r.stillBadWindow, (r.blocked || r.err || (r.clean ? 'clean' : 'ok'))].join('/'));
     quotaStreak = (r.blocked === 'quota') ? quotaStreak + 1 : 0;
     await H.persist('worker');
-    var bad = !!r.err || r.blocked === 'quota' || r.blocked === 'budget' || r.blocked === 'stuck-window' || r.blocked === 'window-cap' || r.blocked === 'not-rendered' || r.blocked === 'dialog-blocking' || String(r.blocked || '').indexOf('gp-') === 0;
+    var bad = !!r.err || r.blocked === 'quota' || r.blocked === 'budget' || r.blocked === 'stuck-window' || r.blocked === 'window-cap' || r.blocked === 'nosrc-window' || r.blocked === 'not-rendered' || r.blocked === 'dialog-blocking' || String(r.blocked || '').indexOf('gp-') === 0;
     if (bad) L.retry[id] = (L.retry[id] || 0) + 1;
     if (bad && L.retry[id] <= 3) L.vQueue.push(L.vQueue.shift()); else L.vQueue.shift();
     if (quotaStreak >= 2) {   // 整个空间的队列满了，小批量继续提交只会撞配额

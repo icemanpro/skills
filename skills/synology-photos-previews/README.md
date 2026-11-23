@@ -22,6 +22,7 @@
 - **全树复查**：通过 API 逐项 HEAD 审计，确保所有预览都已生成
 - **假完成标记检测**：识别并撤销错误标记为完成的目录
 - **缺口补跑**：多根跨格游标 runner + 离线进度统计
+- **nosrc 目录与跳过记账**：`bad=0` 却全缺的第三态在修复轮按条目 id **自动强选**提交（`H.selNeedIds` + `H.forceSubmit`，本窗贪心、cap 90、选中清零才算受理）；两轮零转换收尾 `force-zero` 交用户定性，非标准 NVR 分段录像 / 0 字节原片记 `skipped` 单列，不伪造完成标记
 
 ## 🔧 系统要求
 
@@ -113,7 +114,7 @@ synology-photos-previews/
 │   ├── head_audit.mjs           # 单目录逐项 HEAD 审计（sm/xl）
 │   ├── gap_runner.mjs           # 多根缺口补跑的跨格游标 runner
 │   ├── gap_progress.cjs         # 离线读补跑进度（不依赖浏览器）
-│   └── test_*.mjs               # 测试套件（36个测试文件，共446个测试用例）
+│   └── test_*.mjs               # 测试套件（38个测试文件，共487个测试用例）
 ├── references/
 │   ├── dom-notes.md             # DOM判据、配额与延迟实测、已知问题清单
 │   ├── recheck-recipe.md        # 全树复查配方与模板
@@ -128,8 +129,10 @@ synology-photos-previews/
 
 - **判定标准**：卡片内出现 class `synofoto-item-image-broken`
 - **瞬时状态**：待处理期间显示为坏图，转换完成后批量恢复
-- **适用类型**：照片和视频使用同一判定方式
+- **适用类型**：照片与**标准容器**视频使用同一判定方式；口径已收窄 —— 卡片还有第三态 `nosrc`（既不 broken 也不 loaded），非标准容器的视频长期停在这一态
+- **`nosrc` 第三态**：`{all:81, bad:0, loaded:0, nosrc:81}` 而逐项 HEAD 全缺 ⇒ 按 broken 过滤的 `H.selBrokenIds` 一张都选不到，旧引擎反复 `stuck-window` + `sent:0`（小目录还会假 `clean/done`）。**判据已进引擎**：`H.nosrcWindow` + `H.nosrcConfirm`（等 2200ms 复读同一窗口，瞬时态不算）⇒ `pumpX2` 如实记 `blocked:'nosrc-window'`、`clean:false`、`done:false`，不试切尺寸/换排序。**强选已进引擎**：修复轮 `H.repairPass` 撞到 `nosrc-window` 自动调 `H.selNeedIds` + `H.forceSubmit`（按条目 id、本窗贪心、选满 cap 90、逐窗翻页、工具条提交、选中清零才算受理），主扫描 `pumpX2`/`processTree` 口径不变；这不是装载上限。**强选受理 ≠ 转绿**：headOnly 复验两轮缺口零下降 ⇒ `paused:'force-zero'` + `rep.zero`，定性与跳过归用户，引擎绝不自动写 `skipped`/`p2.done`（dom-notes 陷阱 40，回归 `test_nosrc_window.mjs` 13 例 + `test_force_submit.mjs` 23 例）
 - **另一类缺陷**：目录封面坏图（`synofoto-small-item-folder-item`）扩展修不了，要单列
+- **出不了预览的文件**：非标准 NVR 分段录像（`hiv*.mp4`、每段定长 256 MiB）提交被受理却**零转换**（扩展横幅消失 = 队列空闲）；0 字节原片同样修不了。两类都记 `skipped`（`nvr-nonstandard-video` / `zero-byte-original`）并单列，**绝不写成 `p2.done=1`**（dom-notes 陷阱 41）
 
 ### 渲染窗口与装载上限
 
@@ -167,6 +170,8 @@ synology-photos-previews/
 6. **页面不可见就不提交**：每格开跑前过 `H.foregroundGate()`，返回 `tab-hidden` 立即收尾回报
 7. **覆盖不足不许报干净**：只有「整目录一窗装得下」或「跨窗去重 `seen>=tot`」（差数能被子目录卡片解释掉也算）才允许 `clean/done`，否则如实记 `window-cap` / `stuck-window`
 8. **`swept===100` 且 `total>100` ⇒ 先怀疑装载上限**：切尺寸抬不动它，要换排序方向（见「尾部可达性与解钉」）
+9. **`bad=0 && nosrc>0 && loaded=0` 且 HEAD 仍缺 ⇒ nosrc 第三态**：按 broken 选卡片的泵会整目录空转，引擎现在如实记 `blocked:'nosrc-window'`（`H.nosrcWindow` + 复读确认，不再假 clean/done、也不混进 `stuck-window`）；修复轮已自动按 id 强选（`H.selNeedIds` + `H.forceSubmit`）+ 本窗贪心，不许按 API `takentime` 切前 N 条（页面排序不同源）；也不许据此记 `stuckIds`；强选受理后两轮零转换 ⇒ `force-zero` 收尾问用户，不自动跳过
+10. **出不了预览的文件记 `skipped`，不伪造完成**：非标准 NVR 分段录像与 0 字节原片提交被受理也零转换，跳过要按文件特征不按目录 id，且从 `repairPass`/`p2Pass` 的 `ids` 里剔掉（引擎不认 `skipped`）
 
 ### 安全机制
 
@@ -237,7 +242,7 @@ var result = await H.processTree(rootId, {
 
 ## 🔬 测试
 
-项目包含完整的测试套件（36个测试文件，共446个测试用例）：
+项目包含完整的测试套件（38个测试文件，共487个测试用例）：
 
 ```bash
 # 运行所有测试
@@ -250,7 +255,7 @@ for f in test_*.mjs; do node $f; done
 | boot_adopt | 启动与接管（含 `ready().ok` 认 `adopted`） | 8 |
 | children | 子目录枚举（API 分页） | 9 |
 | dialog_guard | 弹窗护栏：只关配额弹窗、危险/未知弹窗不点按钮；零宽门户不许滤掉开着的配额弹窗 | 21 |
-| doc_coverage | 实测规则是否写进手册（含 no-cand 必须重试、修复轮只认逐项 HEAD、零宽门户判据、大目录覆盖闸、goto reload 与排序重建 unstickList、needDrain 护栏、headOnly 不受 pumpMs 预算闸、程序化滚动判态与逐窗扫、预览尺寸钉死根因与 medium 解钉、pageDown 焦点根因与有界 scrollTop 步长、翻窗上限按实测步长标定与 window-cap 覆盖闸出口、选择滚走虚拟窗口后必须重拍快照按新窗口认选中、坏图非连续不许区间过选须按 id 直选、装载上限 100 条与预览尺寸无关且降序换窗按窗口身份认 ok=grew||changed、陷阱 34 口径须收窄指向陷阱 39、解钉必须方向感知 sortDir 读当前方向后点相反项且读不出退回降序、README 与引擎同口径：直选首选/装载上限/方向感知/覆盖闸/adopted 已认；references 的 adopted 口径须注明已修 + boot_adopt 回归） | 57 |
+| doc_coverage | 实测规则是否写进手册（含 no-cand 必须重试、修复轮只认逐项 HEAD、零宽门户判据、大目录覆盖闸、goto reload 与排序重建 unstickList、needDrain 护栏、headOnly 不受 pumpMs 预算闸、程序化滚动判态与逐窗扫、预览尺寸钉死根因与 medium 解钉、pageDown 焦点根因与有界 scrollTop 步长、翻窗上限按实测步长标定与 window-cap 覆盖闸出口、选择滚走虚拟窗口后必须重拍快照按新窗口认选中、坏图非连续不许区间过选须按 id 直选、装载上限 100 条与预览尺寸无关且降序换窗按窗口身份认 ok=grew||changed、陷阱 34 口径须收窄指向陷阱 39、解钉必须方向感知 sortDir 读当前方向后点相反项且读不出退回降序、README 与引擎同口径：直选首选/装载上限/方向感知/覆盖闸/adopted 已认；references 的 adopted 口径须注明已修 + boot_adopt 回归；nosrc 第三态须写进手册并给按 id 强选配方（本窗贪心、不按 takentime 切前 N、goto 重试、整站卡死人工停机）、非标准 NVR 分段录像与 0 字节原片须记 skipped 单列且不许伪造 p2.done=1（按文件特征不按目录 id、从 repairPass ids 剔掉、横幅空闲=零转换判据、交叉引用 fix-nvr-video）、全库不许再无条件宣称「坏图判定与条目类型无关」、nosrc 判据进引擎：H.nosrcWindow 纯函数 + H.nosrcConfirm 复读确认 + pumpX2 三处出口记 nosrc-window 且 clean 排除 nosrc、判定排在解钉之前、workerX2 认新停机原因、陷阱 40 不再写「引擎现状（未改）」、nosrc 自动强选进引擎：H.selNeedIds 不按 broken 过滤/本窗贪心选满 cap 即停/不滚动、H.forceSubmit 十道护栏（前台闸、尊重 skipped、HEAD 真值、subm 去重、进门重试、危险弹窗停机、配额驳回、选中清零才受理、不造 stuckIds、预算）、repairPass 只在 nosrc-window 触发且复用那次 HEAD、force-zero 两轮零下降收尾且不自动写 skipped/p2.done、pumpX2 与 submitAndDrain 不许调强选） | 62 |
 | drain | 排空判据 | 14 |
 | drain_loop | 排空循环 | 12 |
 | fast | evaluate 快原语 | 10 |
@@ -265,6 +270,8 @@ for f in test_*.mjs; do node $f; done
 | persist_extra | 附加证据落盘 | 6 |
 | persist_p2 | 二轮游标落盘 | 7 |
 | publish_hygiene | 发布卫生检查 | 11 |
+| nosrc_window | nosrc 第三态判据与 blocked:nosrc-window：H.nosrcWindow 纯函数（81 张全 nosrc ⇒ true；有 broken/有 loaded/混合/空窗 ⇒ false）、H.nosrcConfirm 等安定拍复读同一窗口（瞬时态挂 broken ⇒ 不确认并交回新快照、读空不确认）、pumpX2 小目录 tot<=win 不许假 clean/done、439 项/81 窗推不动记 nosrc-window 而非 stuck-window 且不试排序解钉、不造 stuckIds、tr 留诊断行、瞬时态照常提交、真干净目录零额外快照往返、混合窗口仍 stuck-window、submitAndDrain 仍缺 ⇒ SUBMIT_BLOCKED / HEAD 四零 ⇒ head-clean 放行 | 13 |
+| force_submit | nosrc 目录的自动强选：H.selNeedIds 页内源码实跑（只点命中缺失清单的卡、不按 broken 过滤、已 checked 不再点、本窗贪心选满 cap 90 即停、绝不滚动、桥抛错回空集）；H.forceSubmit 十道护栏（前台闸 / 尊重 L.skipped / HEAD 报错或没回话停机 / L.subm 去重不重复挤占配额 / 进门重试 5 次不当空目录 / 危险弹窗一个按钮都不点 / 配额整批驳回 / 选中清零才算受理（selBroken 在 nosrc 态恒 0 不算证据）/ 选不到不造 stuckIds / 预算闸）+ 81 张基本记账与跨窗贪心 90；repairPass 撞 nosrc-window 自动强选并复用那次 HEAD、HEAD 四零不重复提交、stuck-window 不触发强选、headOnly 两轮零下降 ⇒ force-zero 且不自动写 skipped/p2.done、强选遇危险弹窗立即停机 | 23 |
 | pump_coverage | 覆盖闸：首窗推不动且 tot>win 记 stuck-window，不报 clean/done；跨窗去重看满 seen>=tot 或整目录一窗装得下 tot<=win 才放行（旧 w>1 判据已废） | 3 |
 | unstick_list | 排序重建：`H.unstickList` 开排序菜单、读当前方向后点**相反**那一项（升序↔降序）、以增长或换窗判 ok（ok=grew\|\|changed，listProbe 用 vm 实跑页内源码按 class 取首尾 id）；pumpX2 首窗卡死且 tot>win 重建成功就提交尾部、救不回仍 stuck-window；方向感知：`H.sortDir` 页内源码 vm 实跑（选中项 `upload-on-btn-icon` / 另一项 `empty-icon`，asc/desc/null 绝不猜），已降序 ⇒ 点升序且不点降序并回报 dir/want，方向探针抛错或回 null ⇒ 退回点降序不拖垮整次解钉 | 16 |
 | size_trap | 预览尺寸陷阱：大目录需逐窗扫时 pumpX2/audit 必须 sizeMedium 不许 sizeSmall（small 会把新鲜初始化的列表钉死 sh1508；**只对 6867 那一支成立**，103–109 项目录两种尺寸都只装 100 条，见 mount_cap）；推不动且覆盖不足时先切 medium 再翻页解钉并继续提交；解不开仍如实 stuck-window/done:false；一屏装得下不改尺寸；sizeMedium 点对选择器且吞错 | 9 |
@@ -397,5 +404,5 @@ var result = await H.revokeFalseMarks({head, kids});
 
 ---
 
-**最后更新**：2026-11-20  
-**版本**：1.0.2
+**最后更新**：2026-11-23  
+**版本**：1.0.5

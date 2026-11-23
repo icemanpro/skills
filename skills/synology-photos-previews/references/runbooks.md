@@ -250,6 +250,34 @@ if (!g.ok) { nodeRepl.write(JSON.stringify(g)); } else {
 
 要手动定位某一段（例如只看中段）：写 `scrollTop` → `H.sleep(3000)` 等 broken class 挂上 → `pumpX2{atReady}`。收口一律 `H.headAudit(id)` 的四零判据，别拿 `bad=0` 当结论（dom-notes 陷阱 33）。
 
+## `nosrc` 目录（`bad=0` 却逐项 HEAD 全缺）与出不了预览的文件（2026-11-23）
+
+签名：`H.st()` 读到 `{all:81, bad:0, loaded:0, nosrc:81}`，而 `H.headAudit(id)` 报 `smBad` 满额；旧台账反复 `blocked:'stuck-window'` + `sent:0`（小目录还会假 `clean/done`），`repairPass` 每轮零推进。**判据已进引擎（2026-11-23）**：`H.nosrcWindow`（整窗无 broken + 无 loaded + 全 nosrc）+ `H.nosrcConfirm`（等 `NOSRC_SETTLE_MS` 2200ms 复读同一窗口）⇒ `pumpX2` 现在如实记 **`blocked:'nosrc-window'`、`clean:false`、`done:false`、`nosrc:true`**，`L.tr` 留 `nosrc`/`nosrc-window` 两行，且不再去切尺寸/换排序。看到 `nosrc-window` 就按本节处置，**别当成列表钉死（`stuck-window`/`window-cap`）去解钉**。**不是装载上限、不是页面拒绝提交、不是卡片点不动** —— `H.selBrokenIds` 仍只点 `broken` 卡片（主扫描的选择原语未改），nosrc 卡片它一张都看不到，所以**修复轮改用 `H.selNeedIds` + `H.forceSubmit` 按条目 id 自动强选**（第 3 步）；`pumpX2`/`processTree` 口径不变，仍如实暂停。别据此记 `stuckIds`。上层 `submitAndDrain` 对 `nosrc-window` 照常走一次逐项 HEAD：四零才 head-clean 放行，仍缺就 `SUBMIT_BLOCKED`（绝不标 done）。
+
+按顺序做：
+
+1. **先定性，别急着强选**：`H.headAudit(id)` 拿缺失 id 全集；用 `H.apiPost('SYNO.FotoTeam.Browse.Item', {...})` 读 `filename/filesize/type`。若文件名是 `hiv00000.mp4` 这类序号模式且每段大小完全相同（实测 268435456 字节 = 256 MiB），基本就是 NVR 定长分段的非标准容器 —— 这类**提交被受理也零转换**，直接走第 4 步问用户，别烧几小时去强选。`filesize=0` 的原片同理（预览重建修不了）。
+2. **确认是 nosrc 态而非元数据没准备好**：等 30–60s 重读一次 `H.st()`。`bad` 挂上来了就回常规泵；仍 `bad:0 nosrc:>0` 才走强选。（引擎的 `H.nosrcConfirm` 只等 2.2s 复读一次，够区分「刚进目录卡片还没挂 broken」的瞬时态；定性这一态仍建议人工等 30–60s 再看一眼。）
+3. **强选提交（修复轮已自动做，2026-11-23）**：`H.repairPass` 见到 `pumpX2` 报 `blocked:'nosrc-window'` 就调 `H.forceSubmit(id)`，内部按顺序做：前台闸（`waitMs:0`）→ `L.skipped[id]` 直接退 → `H.headAudit` 拿缺失 id 全集（报错/没回话 ⇒ `head-err` 停机）→ 剔掉 `L.subm[id]` 已提交过的（剩空 ⇒ `already-submitted`，只等转换不重提）→ 进目录重试 5 次（`{all:0,total:null}` 实测第 3 次才渲染；仍读不到 ⇒ `not-rendered`）→ `H.dialogGate()`（danger/other ⇒ `dialog-blocking`，一个按钮都不点）→ 逐窗 `H.selNeedIds(need, cap-已选)` **本窗贪心**选满 `H.FORCE_CAP` 90（最多 14 窗，窗口 key 不变就停）→ `H.genToolbar()` → **先查配额弹窗**（`quota` ⇒ 整批驳回不重提）→ 复读 `H.selCount2()`，**选中清零才算受理**（仍 `checked>0` ⇒ `force-unconfirmed`，`sent:0` 不记账）→ 记 `subm`/`totSent`/`needDrain`/`forceStat` + `L.tr` 的 `force` 行 + `H.persist('force-'+id)`。**不许按 API `takentime` 顺序切前 N 条**（页面排序不同源，实测 80 条只命中 10 张、反复提交同样 10 条）。强选那次 HEAD 被 `repairPass` 复用当本轮前态（不重复审计），**判定仍只认逐项 HEAD**：四零才 `p2.done=1`，仍缺不 strike。
+   - **强选路上的停机原因**（`rep.paused`，与前台闸/HEAD 同级，立即收尾不碰下一个目录）：`tab-hidden`（把页面放回前台再续跑）、`head-err`（掉登录/桥超时，先修探针）、`dialog-blocking`（**人工停机点**：把弹窗文案回报用户，一个按钮都不点）、`not-rendered`（整站卡死 ⇒ 请人刷新标签页）。`force-no-sel`/`force-unconfirmed`/`force-budget`/`quota` 只记在该目录的 `repairStat.blocked` 上，不停整格。
+   - **`force-zero` = 零转换保护，停机问用户**：整目录已提交（`headOnly`）且缺口相对上轮**零下降**连续两轮 ⇒ `paused:'force-zero'`，`rep.zero = [id, smBad, xlBad, 已提交数]`。这时按第 4 步定性（横幅空闲 + 多次 HEAD 采样恒 0），然后**问用户**跳过还是先重封装；引擎**绝不自动写 `skipped`、绝不写 `p2.done`**。首轮零下降不停机（转换本来就要等）。
+   - **人工兜底**：引擎停机后要单目录补提，仍可跑 dom-notes 陷阱 40 的手工配方（同一套判据：本窗贪心、cap 90、`dialogGate`、选中清零算受理、逐项 HEAD 收口）。
+4. **判「零转换」而不是「转换慢」**：提交后看页面顶部横幅 —— 「Synology Image Assistant 正在生成预览图/压缩视频…」**消失 = 队列空闲、扩展没在处理它们**。再对前 30 条做 3–4 次逐项 HEAD 采样（跨 4–5 分钟），转绿数恒 0 且横幅空闲 ⇒ 这类文件出不了预览。**停机问用户**（跳过 / 先重封装），别继续提交挤占 120 配额。对照反例：153.7 MB 的单视频目录能正常转绿，所以「文件大」不是理由。
+5. **用户决定跳过后记账（四步都要做，且核对落盘）**：
+   ```js
+   var LED = globalThis.__LED;
+   LED.skipped = LED.skipped || {};
+   LED.skipped[id] = { reason: 'nvr-nonstandard-video', rule: 'hiv*.mp4 定长分段（非标准容器）',
+     n: 439, by: 'user', decidedAt: new Date().toISOString() };      // 0 字节原片用 'zero-byte-original' + items:[itemId]
+   LED.res2[id] = LED.res2[id] || {}; LED.res2[id].skipped = LED.skipped[id].reason;
+   delete LED.needDrain[id];
+   nodeRepl.write(JSON.stringify({ persist: await H.persist('skip-' + id) }));   // 必须是 true，被拒时返回字符串
+   ```
+   **绝不写 `p2.done=1`**（谎报 HEAD 转绿）也不写 `2`；决定与证据另落一份 `skip-*.json`。后续 `repairPass`/`p2Pass` 的 `ids` 要自己 `filter(id => !LED.skipped[id])`（这两个循环不按它跳目录；`H.forceSubmit` 认它，漏进清单也会零动作退出）。
+6. **报告单列**：与 `folder-cover-broken` 并列，既不算失败也不算完成；缺失数写成「sm 36268 → 1321，其中 1320 是跳过的分段录像 + 1 是 0 字节原片」。若日后要出预览，先按 `fix-nvr-video` 无损重封装成带 faststart 与关键帧索引的标准 MP4（用户侧动作，不自动跑）。
+
+**整站网格卡死是人工停机点**：中途所有目录都 `{all:0}` + 转圈（扩展横幅还挂着），自动 goto / reload 都无效 —— 请人刷新该标签页，刷新后 `H.ready()` 从游标继续。别误诊成选择器改版或目录空。
+
 ## 失败恢复
 
 - **Chrome 被整个重启**（cell 连报「没有可用的外部浏览器」、`list_pages` 只剩 `about:blank`）：按顺序做，别跳步——

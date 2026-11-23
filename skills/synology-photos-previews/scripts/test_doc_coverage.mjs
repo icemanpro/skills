@@ -596,8 +596,8 @@ await test('E39 pumpX2 翻窗上限按实测步长标定，且 maxWin 用尽必�
   // ③ maxWin 用尽 / 窗口读空这两条出口必须过覆盖闸
   assert.ok(/blocked = 'window-cap'/.test(PX),
     'maxWin 用尽仍留 blocked=null：尾部没扫到也报 clean/done（trap 31 那道闸没守住的另一个出口）');
-  assert.ok(/clean: \(sent === 0 && fin === 0 && covered\)/.test(PX),
-    'clean 没把覆盖算进去：零提交 + 最后一窗干净 ≠ 全目录干净');
+  assert.ok(/clean: \(sent === 0 && fin === 0 && covered && !nosrcWin\)/.test(PX),
+    'clean 没把覆盖与 nosrc 第三态算进去：零提交 + 最后一窗干净 ≠ 全目录干净');
   // ④ total 含子目录卡片而 seen 只数图片瓦片 ⇒ 混合容器不许假拦
   assert.ok(/H\.st\(\)\)\.folders/.test(PX) && /tot - seenN <= fo/.test(PX),
     '覆盖闸没给混合容器留子目录豁免：3361（5 图 + 9 子目录 / total 14）会被永远判成没扫完');
@@ -782,6 +782,175 @@ await test('E45 references 也不许把「ready().ok 不认 adopted」当现状�
     });
   assert.ok(/boot_adopt|现已修|已修/.test(DOM), 'dom-notes 未记 adopted 判据已修（只删旧句不留修正记录，读者无从对账）');
   assert.ok(/boot_adopt|现已修|已修/.test(RUN), 'runbooks 未记 adopted 判据已修');
+});
+
+await test('E46 nosrc 是第三态（既不 loaded 也不 broken）：按 broken 过滤的选择整目录空转，必须按 id 强选', () => {
+  // ① 引擎现状锚点：selBrokenIds 仍按 broken 过滤 ⇒ nosrc 卡片它一张都选不到。
+  //    文档必须写明这条局限 + 手工强选配方，别让人把 stuck-window 当成「页面拒绝提交」。
+  const j = LIB.indexOf('H.selBrokenIds = async function');
+  assert.ok(j > 0, '库里缺 H.selBrokenIds');
+  const SB = LIB.slice(j, LIB.indexOf('H.genToolbar = async function', j));
+  assert.ok(/synofoto-item-image-broken/.test(SB), 'selBrokenIds 的 broken 过滤变了，本断言要跟着改');
+  // ② 现场读数与台账签名必须写进 dom-notes（陷阱 40）
+  assert.ok(/^40\./m.test(DOM), 'dom-notes 缺陷阱 40（nosrc 第三态 ⇒ broken 过滤空转）');
+  const T40 = DOM.slice(DOM.indexOf('40. **'), DOM.indexOf('41. **'));
+  assert.ok(/nosrc:81/.test(T40) && /29957/.test(T40),
+    '陷阱 40 缺现场读数 {all:81,bad:0,loaded:0,nosrc:81}（29957）');
+  assert.ok(/stuck-window/.test(T40) && /sent:0/.test(T40),
+    '陷阱 40 未写空转的台账签名（反复 stuck-window + sent:0，而 HEAD 仍全缺）');
+  assert.ok(/强选|强制选中/.test(T40) && /genToolbar/.test(T40),
+    '陷阱 40 未给「按条目 id 强选（绕过 broken 过滤）+ H.genToolbar 提交」的配方');
+  assert.ok(/selection-cleared/.test(T40), '陷阱 40 未写强选提交被受理的签名（点击后选中清零）');
+  // ③ 本窗贪心：页面排序与 API takentime 升序不同源，按批次前 N 条切会反复提交同样几张
+  assert.ok(/贪心/.test(T40) && /takentime/.test(T40),
+    '陷阱 40 未写「本窗贪心选（凡是还缺的就选，选满上限为止）」而不是按 takentime 切前 N 条');
+  // ④ 进目录要重试：单次 not-rendered / {all:0,total:null} 不能当「目录空 / 不可达」
+  assert.ok(/total:null/.test(T40) && /重试/.test(T40),
+    '陷阱 40 未写大目录 H.goto 需重试（{all:0,total:null} 不是空目录）');
+  // ⑤ SKILL / README 的坏图判定口径必须收窄到「nosrc 是第三态」
+  const bullet = SKILL.split('\n').find((l) => l.startsWith('- 坏图判定：'));
+  assert.ok(bullet && /nosrc/.test(bullet), 'SKILL.md 坏图判定那条未收窄（nosrc 第三态，指向陷阱 40）');
+  assert.ok(/nosrc/.test(SKILL) && /强选|强制选中/.test(SKILL), 'SKILL.md 未写 nosrc 目录走按 id 强选');
+  assert.ok(/nosrc/.test(README), 'README 核心概念/判读规则未写 nosrc 第三态');
+});
+
+await test('E47 出不了预览的两类文件（非标准 NVR 分段录像 / 0 字节原片）：记 skipped，不许伪造完成', () => {
+  assert.ok(/^41\./m.test(DOM), 'dom-notes 缺陷阱 41（提交被受理但零转换：非标准容器与 0 字节原片）');
+  const T41 = DOM.slice(DOM.indexOf('41. **'), DOM.indexOf('\n## ', DOM.indexOf('41. **')));
+  assert.ok(/hiv/.test(T41) && /268435456/.test(T41),
+    '陷阱 41 缺文件特征（hiv*.mp4 定长分段，每段 268435456 字节 = 256 MiB）');
+  assert.ok(/nvr-nonstandard-video/.test(T41) && /zero-byte-original/.test(T41),
+    '陷阱 41 缺两类跳过原因码（nvr-nonstandard-video / zero-byte-original）');
+  assert.ok(/skipped/.test(T41) && /p2\.done=1/.test(T41),
+    '陷阱 41 未写「记 skipped + 销排空欠账，不许写成 p2.done=1（那是谎报 HEAD 转绿）」');
+  assert.ok(/按文件/.test(T41) && /不按目录 id/.test(T41),
+    '陷阱 41 未写跳过规则按文件特征、不按目录 id 硬编码（其他年份同类文件同样跳过）');
+  assert.ok(/28650/.test(T41) && /153\.7/.test(T41),
+    '陷阱 41 缺反例对照（28650 的 153.7 MB 单视频能转绿 ⇒ 不是「文件大就一律不行」）');
+  assert.ok(/横幅/.test(T41) && /空闲/.test(T41),
+    '陷阱 41 未写「扩展横幅消失 = 队列空闲、没在处理它们」这条零转换判据');
+  assert.ok(/fix-nvr-video/.test(ALL),
+    '未交叉引用 fix-nvr-video（要先无损重封装成带 faststart/关键帧索引的标准 MP4 才可能出预览）');
+  // 台账 schema 与报告口径
+  const SCHEMA = DOM.slice(DOM.indexOf('## 台账 schema'));
+  assert.ok(/skipped\[id\]/.test(SCHEMA), 'dom-notes 台账 schema 缺 skipped[id] 字段');
+  assert.ok(/nvr-nonstandard-video/.test(SKILL) && /zero-byte-original/.test(SKILL) && /skipped/.test(SKILL),
+    'SKILL.md 报告口径未单列这两类跳过（与 folder-cover-broken 并列，既不算失败也不算完成）');
+  assert.ok(/nosrc/.test(RUN) && /skipped/.test(RUN), 'runbooks 未给 nosrc 目录与跳过记账的处置步骤');
+});
+
+await test('E48 全库不许再无条件宣称「坏图判定与条目类型无关 / 照片视频同一判定」', () => {
+  // 2026-11-23 实测：非标准容器的视频卡片是 nosrc，既不 broken 也不 loaded，
+  // 旧口径「与条目类型无关，视频同样能生成缩略图」会让下一个 agent 在 nosrc 目录里空转几小时。
+  const narrow = /nosrc|陷阱 40|非标准/;
+  [['SKILL.md', SKILL], ['README.md', README], ['dom-notes', DOM], ['runbooks', RUN], ['recheck-recipe', REC]]
+    .forEach(([name, txt]) => {
+      txt.split('\n').forEach((line, i) => {
+        if (!/与条目类型无关|照片\/视频共用|照片和视频使用同一判定/.test(line)) return;
+        assert.ok(narrow.test(line),
+          name + ' 第 ' + (i + 1) + ' 行仍无条件宣称坏图判定与类型无关（须收窄并指向 nosrc 第三态 / 陷阱 40）：'
+          + line.trim().slice(0, 60));
+      });
+    });
+});
+
+await test('E49 nosrc 判据进引擎：H.nosrcWindow / H.nosrcConfirm + blocked:nosrc-window（不许假干净、不许混进 stuck-window）', () => {
+  // ① 纯函数判据在库里：整窗「无 broken + 无 loaded + 全 nosrc」才算，空窗/混合一律 false
+  assert.ok(/H\.nosrcWindow = function/.test(LIB), '库里缺 H.nosrcWindow 纯函数判据');
+  assert.ok(/p\.broken \|\| p\.loaded \|\| !p\.noSrc/.test(LIB),
+    'nosrcWindow 没把「有 broken / 有 loaded / 非 nosrc」都排除（混合窗口会被误判）');
+  // ② 必须复读确认：刚进目录的瞬时态同样全 nosrc，一次读数什么都证明不了
+  assert.ok(/H\.nosrcConfirm = async function/.test(LIB) && /H\.NOSRC_SETTLE_MS/.test(LIB),
+    '缺复读确认 H.nosrcConfirm / 安定拍常量 NOSRC_SETTLE_MS');
+  const NC = LIB.slice(LIB.indexOf('H.nosrcConfirm = async function'), LIB.indexOf('/* ---------- 逐目录引擎'));
+  assert.ok(/H\.parse\(await H\.snap\(\)\)/.test(NC) && /re-read-empty/.test(NC),
+    'nosrcConfirm 没复读同一窗口，或复读读空时仍确认（没证据不许下结论）');
+  // ③ pumpX2 三条出口都认 nosrc：小目录早退、推不动分支、末尾 clean
+  const PX = LIB.slice(LIB.indexOf('H.pumpX2 = async function'), LIB.indexOf('H.workerX2 = async function'));
+  assert.ok(/blocked: 'nosrc-window'/.test(PX) && /blocked = 'nosrc-window'/.test(PX),
+    'pumpX2 没如实记 nosrc-window（小目录假干净 / 大目录混进 stuck-window）');
+  assert.ok(/clean: \(sent === 0 && fin === 0 && covered && !nosrcWin\)/.test(PX),
+    '末尾 clean 没排除 nosrc 窗口 ⇒ submitAndDrain 会把它当干净放行');
+  assert.ok(PX.indexOf('nosrcCheck(p2)') > 0 && PX.indexOf('nosrcCheck(p2)') < PX.indexOf("blocked = 'stuck-window'"),
+    'nosrc 判定排在解钉之后 ⇒ 对「没有 src 可挂」的窗口白烧切尺寸/换排序');
+  // ④ workerX2 的 bad 分类认这个新停机原因
+  assert.ok(/r\.blocked === 'nosrc-window'/.test(LIB), 'workerX2 没把 nosrc-window 当 bad');
+  // ⑤ 回归文件钉住现场形状与两条「不许误伤」
+  const NW = read('scripts/test_nosrc_window.mjs');
+  assert.ok(/nosrcWindow\(winOf\(81/.test(NW) && /439/.test(NW),
+    'test_nosrc_window 缺现场形状（81 张窗口 / 439 项目录）');
+  assert.ok(/瞬时/.test(NW) && /混合/.test(NW) && /stuck-window/.test(NW),
+    '缺「瞬时态复读后照常提交」「混合窗口仍 stuck-window」两条回归保护');
+  // ⑥ 文档同口径：陷阱 40 不再把「引擎未改」当现状，三处手册都写新停机原因
+  const T40 = DOM.slice(DOM.indexOf('40. **'), DOM.indexOf('41. **'));
+  assert.ok(/nosrc-window/.test(T40) && /H\.nosrcWindow/.test(T40),
+    '陷阱 40 未写引擎判据（H.nosrcWindow / nosrcConfirm）与新停机原因 nosrc-window');
+  assert.ok(!/引擎现状（未改）/.test(T40), '陷阱 40 仍写「引擎现状（未改）」（判据已按 TDD 进库）');
+  assert.ok(/nosrc-window/.test(SKILL) && /nosrc-window/.test(README) && /nosrc-window/.test(RUN),
+    'SKILL / README / runbooks 未写 nosrc-window 的判读与处置');
+});
+
+await test('E50 按 id 强选进引擎：H.selNeedIds / H.forceSubmit 只在 repairPass 的 nosrc-window 上触发；零转换停机问用户', () => {
+  // ① 强选原语：去掉 broken 过滤，但「只点目标 / 已选不再点 / 不滚动 / cap 贪心」一条不减
+  assert.ok(/H\.selNeedIds = async function/.test(LIB), '库里缺 H.selNeedIds（nosrc 卡片按 broken 选一张都选不到）');
+  const SN = LIB.slice(LIB.indexOf('H.selNeedIds = async function'), LIB.indexOf('H.genToolbar = async function'));
+  assert.ok(!/synofoto-item-image-broken/.test(SN), 'selNeedIds 还带 broken 过滤 ⇒ nosrc 目录依旧零提交');
+  assert.ok(SN.includes('file-draggable-zone-') && SN.includes('if (b && !on) b.click();'),
+    'selNeedIds 不按条目 id 命中，或对已 checked 的卡片又点了一次（开关会取消选中）');
+  assert.ok(SN.includes('if (clicked.length >= cap) break;'), 'selNeedIds 不是本窗贪心选满 cap 就停（超选挤占 120 配额）');
+  assert.ok(!/scrollIntoView/.test(SN), '强选原语滚动了虚拟列表（快照下标会失效）');
+  assert.ok(/H\.FORCE_CAP = 90/.test(LIB), '缺 cap 常量（必须 < 120 空间配额）');
+  // ② forceSubmit 的护栏与受理判据
+  assert.ok(/H\.forceSubmit = async function/.test(LIB), '库里缺 H.forceSubmit（nosrc 目录仍要手工跑配方）');
+  const FS = LIB.slice(LIB.indexOf('H.forceSubmit = async function'), LIB.indexOf('/* ---------- 逐目录引擎'));
+  ['tab-hidden', 'skipped', 'head-err', 'already-submitted', 'not-rendered', 'dialog-blocking',
+    'force-no-sel', 'quota', 'force-unconfirmed', 'force-budget'].forEach((b) => {
+    assert.ok(FS.includes("'" + b + "'"), 'forceSubmit 缺停机原因 ' + b);
+  });
+  assert.ok(/H\.foregroundGate\(\{ waitMs:/.test(FS), 'forceSubmit 没过前台闸（hidden 提交整批 stalled）');
+  assert.ok(/L\.skipped && L\.skipped\[fid\]/.test(FS), '不认用户已决定跳过的目录');
+  assert.ok(/H\.headAudit\(fid\)/.test(FS) && /h\.err/.test(FS), '缺失清单不是来自逐项 HEAD，或「测不了」没当停机');
+  assert.ok(/need\.filter\(function \(x\) \{ return !sub0\[x\]; \}\)/.test(FS), '没剔掉已提交过的条目（重提挤占配额）');
+  assert.ok(/H\.selNeedIds\(need, cap - sel\.length\)/.test(FS), '不是本窗贪心（cap 没随已选数递减）');
+  assert.ok(!/need\.slice\(0/.test(FS), '按 API 顺序切前 N 条（页面排序不同源，实测只命中 10/80）');
+  assert.ok(FS.indexOf('H.dialogGate()') > 0 && FS.indexOf('H.dialogGate()') < FS.indexOf('H.genToolbar()'),
+    '点工具条前没过弹窗护栏（danger 弹窗是人工停机点）');
+  assert.ok(/H\.dialogOpen\(\)/.test(FS) && FS.indexOf('H.dialogOpen()') < FS.indexOf('H.selCount2()'),
+    '配额弹窗检查必须排在受理确认之前（整批驳回不算提交）');
+  assert.ok(/H\.selCount2\(\)/.test(FS) && /cn === 0/.test(FS), '受理确认没走「点击后选中清零」');
+  assert.ok(!/H\.selBroken\(/.test(FS), 'nosrc 态没有 broken 可数，selBroken 那把尺子恒 0，不能当受理证据');
+  assert.ok(!/L\.stuckIds\[[^\]]*\] =/.test(FS), 'forceSubmit 造了 stuckIds（nosrc 不是「点不动」）');
+  assert.ok(/L\.totSent = \(L\.totSent \|\| 0\) \+ sel\.length/.test(FS) && /L\.needDrain\[fid\]/.test(FS)
+    && /L\.forceStat\[fid\]/.test(FS) && /H\.persist\('force-' \+ fid\)/.test(FS), '受理后的记账/欠账/落盘不全');
+  // ③ 入口只在 repairPass：主扫描（pumpX2 / submitAndDrain）口径不许变
+  const RP = LIB.slice(LIB.indexOf('H.repairPass = async function'), LIB.indexOf('/* ---------- nosrc 第三态判据'));
+  assert.ok(/r\.blocked === 'nosrc-window'/.test(RP) && /H\.forceSubmit\(id/.test(RP),
+    'repairPass 没在 nosrc-window 上自动强选');
+  assert.ok(/fr\.h && !fr\.h\.err/.test(RP), '强选那次 HEAD 没被复用（重复审计白烧 ~20s）');
+  const PX2 = LIB.slice(LIB.indexOf('H.pumpX2 = async function'), LIB.indexOf('H.workerX2 = async function'));
+  assert.ok(!/forceSubmit|selNeedIds/.test(PX2), 'pumpX2 的选择候选被改成强选（主扫描仍按 broken 过滤）');
+  const SD = LIB.slice(LIB.indexOf('H.submitAndDrain = async function'), LIB.indexOf('H.spaceDrain = async function'));
+  assert.ok(!/forceSubmit/.test(SD), 'submitAndDrain 也去强选（主扫描仍应如实 SUBMIT_BLOCKED）');
+  // ④ 零转换保护：停机问用户，绝不自动写 skipped / 伪造完成
+  assert.ok(/zeroRounds >= 2/.test(RP) && /finish\('force-zero'\)/.test(RP), '缺「零转换两轮 ⇒ force-zero 停机」');
+  assert.ok(/headOnly && prev\.smBad != null && got === 0/.test(RP),
+    '零下降判据不是「整目录已提交 + 有上轮读数 + 本轮零推进」（首轮零下降不该停机）');
+  assert.ok(!/L\.skipped\[[^\]]*\] =/.test(LIB), '引擎自己写 skipped（丢弃决定是用户的）');
+  // ⑤ 回归文件钉住现场形状与护栏
+  const FT = read('scripts/test_force_submit.mjs');
+  assert.ok(/439/.test(FT) && /81/.test(FT) && /90/.test(FT), 'test_force_submit 缺现场形状（81 窗 / 439 项 / cap 90）');
+  assert.ok(/本窗贪心/.test(FT) && /force-zero/.test(FT) && /force-unconfirmed/.test(FT) && /dialog-blocking/.test(FT),
+    'test_force_submit 缺「本窗贪心 / 零转换停机 / 受理未确认 / 危险弹窗」回归');
+  // ⑥ 文档同口径：陷阱 40 不再把强选当手工活，三处手册都写入口与停机处置
+  const T40b = DOM.slice(DOM.indexOf('40. **'), DOM.indexOf('41. **'));
+  assert.ok(!/强选仍要手工做/.test(T40b), '陷阱 40 仍写「强选仍要手工做」（已按 TDD 进引擎）');
+  assert.ok(/H\.selNeedIds/.test(T40b) && /H\.forceSubmit/.test(T40b) && /repairPass/.test(T40b),
+    '陷阱 40 未写引擎入口（repairPass）与两个新原语');
+  assert.ok(/force-zero/.test(T40b) && /兜底/.test(T40b),
+    '陷阱 40 未写零转换停机 force-zero，也没把手工配方留作兜底');
+  assert.ok(/H\.forceSubmit/.test(SKILL) && /force-zero/.test(SKILL), 'SKILL 未写自动强选与 force-zero 停机');
+  assert.ok(/强选/.test(README) && /force-zero/.test(README), 'README 未写自动强选与零转换停机');
+  assert.ok(/force-zero/.test(RUN), 'runbooks 未给 force-zero 的处置（停机问用户；跳过/重封装都是用户侧动作）');
 });
 
 console.log(`\ndoc_coverage: ${pass} passed, ${fail} failed`);

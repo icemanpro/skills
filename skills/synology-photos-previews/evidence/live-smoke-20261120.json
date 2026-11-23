@@ -1,0 +1,25 @@
+{
+  "note": "只读 live 冒烟，2026-11-20 09:38 本地（01:38Z），对提交版 v1.0.2 引擎（synophotos_lib.mjs mtime 2026-11-20 08:37）实跑。零提交、零台账写入（独立冒烟台账，load 返回 no-ledger 属预期）。已脱敏：标签页名（共享空间名）以 <space-name> 代替，NAS 地址末段打码。",
+  "cfg": { "host": "192.168.10.***:5754", "ledger": "<session-workdir>/smoke-ledger.json" },
+  "ready": {
+    "load": { "loaded": false, "reason": "no-ledger" },
+    "boot": { "claimed": "<space-name>" },
+    "ok": true
+  },
+  "probe": {
+    "tiles": 90, "broken": 0, "videos": 0, "noSrc": 0, "totalShown": 109,
+    "st": { "all": 90, "bad": 0, "loaded": 90, "nosrc": 0, "checked": 0, "folders": 0, "total": 109, "emptyView": false },
+    "selCount": 0,
+    "testids_sample": ["file-clickable-area", "item-image", "item-image-status", "select-button", "basic-selectable_0", "list-root", "main-grid", "thumbnail-size-changing-btn", "toolbar-sorting-btn"]
+  },
+  "headAudit_4902": {
+    "id": "4902", "n": 1, "pages": 1, "nock": 0,
+    "types": { "live": 1 }, "videos": 0,
+    "smBad": [], "xlBad": [], "other": [], "errs": [],
+    "at": "2026-11-20T01:38:44.352Z", "ok": true
+  },
+  "no_host_gate": {
+    "err": "NO_HOST",
+    "hint": "设 globalThis.__CFG.host=\"<NAS>:<端口>\"（或环境变量 SYNOPHOTOS_HOST）后重试"
+  }
+}
