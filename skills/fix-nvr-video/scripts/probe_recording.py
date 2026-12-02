@@ -7,6 +7,7 @@
 只读，不修改文件。输出面向人或 --json 的机器可读摘要。
 """
 import collections
+import glob
 import json
 import os
 import shutil
@@ -294,20 +295,43 @@ def tail_facts(path, size, f):
     return res
 
 
-def find_ffprobe():
-    p = shutil.which("ffprobe")
+# ffmpeg/ffprobe 自动发现：三个脚本（probe/fix/recover）共用同一顺序，
+# 避免诊断与修复落到不同版本。较新的独立安装（C:\tools|D:\tools 下的
+# ffmpeg*/bin）优先，EVCapture 自带的 2019 版只作最后回退。
+TOOL_ROOTS = [r"C:\tools", r"D:\tools"]
+TOOL_DIRS = [
+    os.path.join(os.environ.get("LOCALAPPDATA", ""), r"Microsoft\WinGet\Links"),
+    r"C:\Program Files\ffmpeg\bin",
+    r"C:\ffmpeg\bin",
+    os.path.join(os.environ.get("LOCALAPPDATA", ""), r"Programs\ffmpeg\bin"),
+    r"C:\ProgramData\chocolatey\bin",
+    os.path.expanduser(r"~\scoop\shims"),
+    r"C:\Program Files\EVCapture",
+    "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/snap/bin",
+]
+
+
+def tool_candidates(name):
+    exe = name + (".exe" if os.name == "nt" else "")
+    cands = []
+    for root in TOOL_ROOTS:
+        try:
+            cands += sorted(glob.glob(os.path.join(root, "ffmpeg*", "bin", exe)), reverse=True)
+        except OSError:
+            pass
+    cands += [os.path.join(d, exe) for d in TOOL_DIRS]
+    return cands
+
+
+def find_tool(name):
+    p = shutil.which(name)
     if p:
         return p
-    cands = [
-        r"C:\Program Files\EVCapture\ffprobe.exe",
-        os.path.join(os.environ.get("LOCALAPPDATA", ""), r"Microsoft\WinGet\Links\ffprobe.exe"),
-        r"C:\ffmpeg\bin\ffprobe.exe",
-        "/usr/bin/ffprobe", "/usr/local/bin/ffprobe", "/opt/homebrew/bin/ffprobe",
-    ]
-    for c in cands:
-        if c and os.path.isfile(c):
-            return c
-    return None
+    return next((c for c in tool_candidates(name) if os.path.isfile(c)), None)
+
+
+def find_ffprobe():
+    return find_tool("ffprobe")
 
 
 def ffprobe_summary(path, probe):

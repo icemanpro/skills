@@ -45,11 +45,11 @@ python scripts/fix_recording.py "D:/录像" --recursive -o "D:/录像_修复"
 | `--recursive` | 批量模式递归子目录 |
 | `--h264` | 转码为 H.264（crf23，5 秒一个关键帧），用于兼容性 |
 | `--fps <n>` | 裸 `.264/.265` 输入必须指定帧率 |
-| `--audio keep/drop/aac` | 默认 keep：G.711/PCM 转 AAC，MP4 原生编码直拷 |
+| `--audio keep/drop/aac` | 默认 keep：G.711/PCM 转 AAC，MP4 原生编码直拷；ffprobe 误报的 0xBD 伪音轨（sample_rate=0）自动跳过并提示 |
 | `--force` | 覆盖已存在的同名输出；对已是 MP4 的源强制重封装 |
 | `--no-verify` | 跳验证（大文件先出成品） |
 | `--dry-run` | 只打印待处理清单与 ffmpeg 命令 |
-| `--ffmpeg <path>` | 指定 ffmpeg；不填则自动搜索 PATH、EVCapture、WinGet、choco、scoop 等 |
+| `--ffmpeg <path>` | 指定 ffmpeg；不填则自动搜索 PATH、`C:\tools`/`D:\tools` 下的 `ffmpeg*/bin`、WinGet、EVCapture、choco、scoop 等（probe/fix/recover 顺序一致） |
 
 ## 批量修复
 
@@ -131,7 +131,7 @@ python audit_recovery.py --src "D:/nvr_volume" --out "D:/nvr_recovered"
 1. 输出可解析（时长、start_time、编码标签 hvc1）
 2. 时长 > 0
 3. 时间轴从 0 开始
-4. 完整解码无错误（`-xerror` 全片）
+4. 完整解码无错误（`-xerror` 全片；B 帧流的 null muxer dts 提示不算解码错误）
 5. 帧内容一致性：流拷贝逐帧哈希比对（允许源 edit list 造成的整体偏移）；转码按 PSNR ≥ 30 dB
 6. 随机跳转：2%/35%/70%/97% 处抽帧成功
 7. 索引结构：moov 在 mdat 前、stss 关键帧表非空

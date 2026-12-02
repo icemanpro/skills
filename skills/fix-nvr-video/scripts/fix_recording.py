@@ -32,17 +32,6 @@ try:
 except Exception:
     pass
 
-WIN_CANDIDATE_DIRS = [
-    r"C:\Program Files\ffmpeg\bin",
-    r"C:\ffmpeg\bin",
-    os.path.join(os.environ.get("LOCALAPPDATA", ""), r"Microsoft\WinGet\Links"),
-    os.path.join(os.environ.get("LOCALAPPDATA", ""), r"Programs\ffmpeg\bin"),
-    r"C:\ProgramData\chocolatey\bin",
-    os.path.expanduser(r"~\scoop\shims"),
-]
-NIX_CANDIDATES = ["/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/snap/bin"]
-
-
 def runtime_tool_dirs():
     """打包成 exe 后，ffmpeg/ffprobe 可能就在 exe 旁或 PyInstaller 解包目录里。"""
     dirs = []
@@ -54,6 +43,7 @@ def runtime_tool_dirs():
     return dirs
 
 MP4_AUDIO_OK = {"aac", "mp3", "ac3", "eac3", "alac"}
+BFRAME_NULL_MUXER_DTS = "non monotonically increasing dts to muxer"
 
 # 批量模式扫描的扩展名（监控导出的常见命名，实际格式由 probe 诊断决定）
 VIDEO_EXTS = {
@@ -141,10 +131,13 @@ def find_tool(name, explicit=None):
     if p:
         return p
     exe = name + (".exe" if os.name == "nt" else "")
-    for d in runtime_tool_dirs() + WIN_CANDIDATE_DIRS + NIX_CANDIDATES:
+    for d in runtime_tool_dirs():
         cand = os.path.join(d, exe)
         if os.path.isfile(cand):
             return cand
+    cand = P.find_tool(name)  # 与 probe 共用同一顺序，保证两阶段版本一致
+    if cand:
+        return cand
     fail(f"找不到 {name}。请安装 ffmpeg（含 ffprobe），或用 --ffmpeg 指定路径。", 2)
 
 
@@ -196,6 +189,18 @@ def frame_hashes(ffmpeg, path, select_expr, fps_mode_args, input_extra):
     return hashes, err
 
 
+def audio_params_ok(stream):
+    """ffprobe 报出的音轨是否有可编码的采样参数。
+
+    海康等 PS 录像中每 GOP 一条的 0xBD 私有流会被 ffprobe 误报成 mp2 音轨，
+    sample_rate/channels 均为 0；这种流不是音频，不能进入 AAC 编码。
+    """
+    try:
+        return int(stream.get("sample_rate") or 0) > 0 and int(stream.get("channels") or 0) > 0
+    except (TypeError, ValueError):
+        return False
+
+
 def detect_info(ffprobe, path, probe_res):
     j = ffprobe_json(ffprobe, path)
     if j is None and probe_res.get("kind") == "raw-es":
@@ -203,6 +208,7 @@ def detect_info(ffprobe, path, probe_res):
         j = ffprobe_json(ffprobe, path, ("-f", f))
     video = None
     audios = []
+    fake_audios = []
     duration = None
     if j:
         for s in j.get("streams", []):
@@ -214,6 +220,8 @@ def detect_info(ffprobe, path, probe_res):
             duration = float(j.get("format", {}).get("duration"))
         except (TypeError, ValueError):
             duration = None
+    fake_audios = [a for a in audios if not audio_params_ok(a)]
+    audios = [a for a in audios if audio_params_ok(a)]
     vcodec = (video or {}).get("codec_name") or probe_res.get("codec_hint")
     if duration is None:
         ps = probe_res.get("ps") or {}
@@ -223,8 +231,8 @@ def detect_info(ffprobe, path, probe_res):
         nb_frames = int(nb_frames)
     except (TypeError, ValueError):
         nb_frames = (probe_res.get("ps") or {}).get("frames_est")
-    return {"video": video, "audios": audios, "duration": duration,
-            "vcodec": vcodec, "nb_frames": nb_frames}
+    return {"video": video, "audios": audios, "fake_audios": fake_audios,
+            "duration": duration, "vcodec": vcodec, "nb_frames": nb_frames}
 
 
 def build_command(args, src, out, kind, info, ffmpeg, fps_mode_args):
@@ -320,12 +328,20 @@ def verify(ffmpeg, ffprobe, src, out, kind, info, fps_mode_args, input_extra, tr
     except ValueError:
         add("时间轴从 0 开始", False, f"start_time={start}")
 
-    # 2) 完整解码
+    # 2) 完整解码。含 B 帧的流解码后按显示顺序交给 null muxer 时，dts 会短暂
+    # 回退并打印 "non monotonically increasing dts to muxer"；这是 null 输出端
+    # 的时序提示，不是解码错误（-xerror 遇真正的解码错误仍会非 0 退出）。
     rc, sout, serr = run([ffmpeg, "-hide_banner", "-nostdin", "-v", "error", "-xerror",
                           "-i", out, "-f", "null", "-"], timeout=5400)
-    err_lines = [l for l in serr.splitlines() if l.strip()]
-    add("完整解码无错误", rc == 0 and not err_lines,
-        "" if not err_lines else f"{len(err_lines)} 行错误，首行: {err_lines[0][:120]}")
+    raw_lines = [l for l in serr.splitlines() if l.strip()]
+    benign = [l for l in raw_lines if BFRAME_NULL_MUXER_DTS in l]
+    err_lines = [l for l in raw_lines if l not in benign]
+    detail = ""
+    if err_lines:
+        detail = f"{len(err_lines)} 行错误，首行: {err_lines[0][:120]}"
+    elif benign:
+        detail = f"已忽略 {len(benign)} 行 null muxer DTS 时序提示（B 帧流正常）"
+    add("完整解码无错误", rc == 0 and not err_lines, detail)
 
     # 3) 帧内容一致性：按帧号取窗口比较哈希（不能用 -ss 对比，落点会不同）
     nf = None
@@ -425,6 +441,11 @@ def process_one(src, out, args, tools):
     dur_txt = f"{info['duration']:.2f}s" if isinstance(info["duration"], (int, float)) else "?"
     print(f"       编码={info['vcodec']} 时长={dur_txt} 帧数={info['nb_frames'] or '?'} "
           f"音频={[a.get('codec_name') for a in info['audios']] or '无'}")
+    if info["fake_audios"]:
+        names = "/".join(str(a.get("codec_name")) for a in info["fake_audios"])
+        keep = "其余有效音轨照常保留" if info["audios"] else "输出将无音轨"
+        print(f"       注意: ffprobe 报出 {names} 音轨但 sample_rate/channels 为 0"
+              f"（海康常见的 0xBD 每 GOP 元数据被误报），非真实音轨，已跳过；{keep}。")
 
     input_extra = []
     if kind == "raw-es":
@@ -507,6 +528,11 @@ def run_batch(root, args, cancel=None, stats=None):
     outdir = os.path.abspath(args.output) if args.output else default_outdir(root, True, args.h264)
     if os.path.normcase(outdir) == os.path.normcase(root):
         fail("输出目录不能与源目录相同（输出文件会与源文件同名）", 2)
+    if is_under(outdir, root):
+        fail(f"输出目录不能位于源目录内部: {outdir}"
+             f"（请输出到源目录之外，如源目录旁的 <目录名>_fixed）", 2)
+    if is_under(root, outdir):
+        fail(f"输出目录不能包含源目录: {outdir}（源目录位于输出目录内部）", 2)
     if os.path.exists(outdir) and not os.path.isdir(outdir):
         fail(f"批量模式下 -o 必须是目录: {outdir}", 2)
     files = [p for p in collect_files(root, args.recursive) if not is_under(p, outdir)]

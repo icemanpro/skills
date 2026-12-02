@@ -30,17 +30,19 @@ CHUNK = 8 * 1024 * 1024
 FFMPEG: Path | None = None
 FFPROBE: Path | None = None
 
+# 与 scripts/probe_recording.py、scripts/fix_recording.py 保持同一顺序：
+# 较新的独立安装优先，EVCapture 自带的老版本只作最后回退。
+TOOL_ROOTS = [r"C:\tools", r"D:\tools"]  # glob <root>/ffmpeg*/bin, newest name wins
 TOOL_DIRS = [
-    r"C:\Program Files\EVCapture",
+    os.path.join(os.environ.get("LOCALAPPDATA", ""), r"Microsoft\WinGet\Links"),
     r"C:\Program Files\ffmpeg\bin",
     r"C:\ffmpeg\bin",
-    os.path.join(os.environ.get("LOCALAPPDATA", ""), r"Microsoft\WinGet\Links"),
     os.path.join(os.environ.get("LOCALAPPDATA", ""), r"Programs\ffmpeg\bin"),
     r"C:\ProgramData\chocolatey\bin",
     os.path.expanduser(r"~\scoop\shims"),
+    r"C:\Program Files\EVCapture",
     "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/snap/bin",
 ]
-TOOL_ROOTS = [r"C:\tools", r"D:\tools"]  # glob <root>/ffmpeg*/bin, newest name wins
 
 
 def find_tool(name: str, explicit: str | None = None) -> Path | None:

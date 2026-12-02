@@ -34,7 +34,7 @@ python recover_hik.py --src "<源目录>" --out "<恢复目录>" summary
 python audit_recovery.py --src "<源目录>" --out "<恢复目录>"
 ```
 
-ffmpeg/ffprobe 默认自动搜索（PATH、EVCapture、WinGet、choco、scoop、`C:\tools|D:\tools\ffmpeg*/bin`）；也可用 `--ffmpeg/--ffprobe` 指定。找不到会明确报错，不会下载安装。
+ffmpeg/ffprobe 默认自动搜索（PATH → `C:\tools|D:\tools\ffmpeg*/bin`（较新版本优先）→ WinGet、choco、scoop、EVCapture → Unix 目录），与 `probe_recording.py` / `fix_recording.py` 顺序一致；也可用 `--ffmpeg/--ffprobe` 指定。找不到会明确报错，不会下载安装。
 
 ## 输出布局
 
